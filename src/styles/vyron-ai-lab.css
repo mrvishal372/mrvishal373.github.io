@@ -1,0 +1,325 @@
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
+
+/*
+ * VYRON AI LAB — Strictly scoped stylesheet.
+ * Every selector lives under .vyron-ai-lab-root so the existing website theme,
+ * typography, layout, and component styling remain 100% untouched.
+ */
+
+.vyron-ai-lab-root {
+  --vlab-bg: #070b14;
+  --vlab-bg-elevated: #0c1222;
+  --vlab-glass: rgba(15, 23, 42, 0.62);
+  --vlab-glass-strong: rgba(11, 17, 32, 0.84);
+  --vlab-glass-hover: rgba(30, 41, 59, 0.56);
+  --vlab-border: rgba(148, 163, 184, 0.14);
+  --vlab-border-strong: rgba(148, 163, 184, 0.26);
+  --vlab-divider: rgba(148, 163, 184, 0.1);
+  --vlab-text: #f1f5f9;
+  --vlab-text-secondary: #cbd5e1;
+  --vlab-text-muted: #94a3b8;
+  --vlab-accent-blue: #3b82f6;
+  --vlab-accent-violet: #7c3aed;
+  --vlab-accent-soft: rgba(99, 102, 241, 0.16);
+  --vlab-accent-border: rgba(129, 140, 248, 0.38);
+  --vlab-radius-lg: 16px;
+  --vlab-radius-md: 12px;
+  --vlab-radius-sm: 8px;
+  --vlab-ease: cubic-bezier(0.16, 1, 0.3, 1);
+
+  position: relative;
+  min-height: 100dvh;
+  width: 100%;
+  background-color: var(--vlab-bg);
+  color: var(--vlab-text);
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  letter-spacing: 0.01em;
+  color-scheme: dark;
+  overflow-x: clip;
+  isolation: isolate;
+}
+
+.vyron-ai-lab-root .vlab-mono {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.vyron-ai-lab-root .vlab-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.vyron-ai-lab-root .vlab-heading-balance {
+  text-wrap: balance;
+}
+
+/* Subtle atmospheric blue and purple radial backdrop */
+.vyron-ai-lab-root .vlab-backdrop {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(62rem 38rem at 12% -6%, rgba(59, 130, 246, 0.13), transparent 62%),
+    radial-gradient(54rem 36rem at 92% 4%, rgba(124, 58, 237, 0.11), transparent 60%),
+    radial-gradient(48rem 32rem at 52% 108%, rgba(37, 99, 235, 0.08), transparent 64%);
+}
+
+.vyron-ai-lab-root .vlab-grid-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background-image:
+    linear-gradient(rgba(148, 163, 184, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.03) 1px, transparent 1px);
+  background-size: 56px 56px;
+  mask-image: radial-gradient(ellipse 80% 70% at 50% 25%, #000 35%, transparent 100%);
+}
+
+/* Single-elevation frosted glass surfaces */
+.vyron-ai-lab-root .vlab-sidebar {
+  background: var(--vlab-glass-strong);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border-right: 1px solid var(--vlab-border);
+}
+
+.vyron-ai-lab-root .vlab-topbar {
+  background: rgba(7, 11, 20, 0.78);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-bottom: 1px solid var(--vlab-border);
+}
+
+.vyron-ai-lab-root .vlab-panel {
+  background: var(--vlab-glass);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--vlab-border);
+  border-radius: var(--vlab-radius-lg);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.vyron-ai-lab-root .vlab-hairline-b {
+  border-bottom: 1px solid var(--vlab-divider);
+}
+
+.vyron-ai-lab-root .vlab-hairline-t {
+  border-top: 1px solid var(--vlab-divider);
+}
+
+.vyron-ai-lab-root .vlab-hairline-r {
+  border-right: 1px solid var(--vlab-divider);
+}
+
+/* Brand mark */
+.vyron-ai-lab-root .vlab-brand-mark {
+  background: linear-gradient(135deg, var(--vlab-accent-blue), var(--vlab-accent-violet));
+  box-shadow: 0 6px 20px -8px rgba(99, 102, 241, 0.65);
+}
+
+/* Interactive controls */
+.vyron-ai-lab-root .vlab-nav-item {
+  transition: background-color 160ms var(--vlab-ease), color 160ms var(--vlab-ease), border-color 160ms var(--vlab-ease);
+  border: 1px solid transparent;
+  color: var(--vlab-text-muted);
+}
+
+.vyron-ai-lab-root .vlab-nav-item:hover {
+  background: rgba(148, 163, 184, 0.08);
+  color: var(--vlab-text);
+}
+
+.vyron-ai-lab-root .vlab-nav-item[data-active='true'] {
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.16), rgba(124, 58, 237, 0.16));
+  border-color: var(--vlab-accent-border);
+  color: #ffffff;
+}
+
+.vyron-ai-lab-root .vlab-btn-primary {
+  background: linear-gradient(135deg, var(--vlab-accent-blue), var(--vlab-accent-violet));
+  color: #ffffff;
+  font-weight: 600;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  transition: transform 150ms var(--vlab-ease), opacity 150ms var(--vlab-ease), filter 150ms var(--vlab-ease);
+}
+
+.vyron-ai-lab-root .vlab-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.vyron-ai-lab-root .vlab-btn-primary:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.vyron-ai-lab-root .vlab-btn-primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.vyron-ai-lab-root .vlab-btn-secondary {
+  background: rgba(15, 23, 42, 0.72);
+  color: var(--vlab-text-secondary);
+  border: 1px solid var(--vlab-border);
+  font-weight: 500;
+  transition: background-color 150ms var(--vlab-ease), color 150ms var(--vlab-ease), border-color 150ms var(--vlab-ease);
+}
+
+.vyron-ai-lab-root .vlab-btn-secondary:hover:not(:disabled) {
+  background: var(--vlab-glass-hover);
+  border-color: var(--vlab-border-strong);
+  color: #ffffff;
+}
+
+.vyron-ai-lab-root .vlab-btn-secondary:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.vyron-ai-lab-root .vlab-segment {
+  background: rgba(7, 11, 20, 0.65);
+  border: 1px solid var(--vlab-border);
+  border-radius: 10px;
+  padding: 3px;
+}
+
+.vyron-ai-lab-root .vlab-segment-btn {
+  color: var(--vlab-text-muted);
+  border-radius: 7px;
+  transition: background-color 150ms var(--vlab-ease), color 150ms var(--vlab-ease);
+}
+
+.vyron-ai-lab-root .vlab-segment-btn:hover {
+  color: var(--vlab-text);
+}
+
+.vyron-ai-lab-root .vlab-segment-btn[data-active='true'] {
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.26), rgba(124, 58, 237, 0.26));
+  color: #ffffff;
+}
+
+/* Inputs and textareas */
+.vyron-ai-lab-root .vlab-input {
+  background: rgba(7, 11, 20, 0.68);
+  border: 1px solid var(--vlab-border);
+  color: var(--vlab-text);
+  border-radius: var(--vlab-radius-sm);
+  transition: border-color 150ms var(--vlab-ease), box-shadow 150ms var(--vlab-ease);
+}
+
+.vyron-ai-lab-root .vlab-input::placeholder {
+  color: #64748b;
+}
+
+.vyron-ai-lab-root .vlab-input:focus {
+  outline: none;
+  border-color: rgba(99, 102, 241, 0.65);
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.16);
+}
+
+.vyron-ai-lab-root button:focus-visible,
+.vyron-ai-lab-root a:focus-visible,
+.vyron-ai-lab-root select:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: 2px;
+}
+
+/* Custom range slider */
+.vyron-ai-lab-root .vlab-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.22);
+  cursor: pointer;
+}
+
+.vyron-ai-lab-root .vlab-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #60a5fa, #a78bfa);
+  border: 2px solid #0b1120;
+  cursor: pointer;
+  transition: transform 140ms var(--vlab-ease);
+}
+
+.vyron-ai-lab-root .vlab-range::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+
+.vyron-ai-lab-root .vlab-range::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #60a5fa, #a78bfa);
+  border: 2px solid #0b1120;
+  cursor: pointer;
+}
+
+/* Stage background for UI preview */
+.vyron-ai-lab-root .vlab-stage-surface {
+  background:
+    radial-gradient(28rem 20rem at 22% 24%, rgba(59, 130, 246, 0.22), transparent 62%),
+    radial-gradient(26rem 20rem at 80% 72%, rgba(124, 58, 237, 0.2), transparent 62%),
+    linear-gradient(180deg, rgba(10, 15, 28, 0.94), rgba(7, 11, 20, 0.98));
+  background-size: 100% 100%;
+}
+
+/* Line-numbered code workspace */
+.vyron-ai-lab-root .vlab-code-surface {
+  background: #060a12;
+  color: #e2e8f0;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  line-height: 1.65;
+  tab-size: 2;
+}
+
+/* Shimmer loading bar (opacity/transform only) */
+.vyron-ai-lab-root .vlab-skeleton {
+  background: rgba(148, 163, 184, 0.12);
+  border-radius: 6px;
+  animation: vlabPulseOpacity 1.4s ease-in-out infinite;
+}
+
+@keyframes vlabPulseOpacity {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+
+/* Quiet dark scrollbars inside lab panels */
+.vyron-ai-lab-root *::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.vyron-ai-lab-root *::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.vyron-ai-lab-root *::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 999px;
+}
+
+.vyron-ai-lab-root *::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.36);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vyron-ai-lab-root *,
+  .vyron-ai-lab-root *::before,
+  .vyron-ai-lab-root *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

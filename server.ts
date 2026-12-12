@@ -23,7 +23,8 @@ import {
   getOneWordOrShortAnswer,
   resolveContextAndFollowUp,
   normalizeTechnicalTerm
-} from "./server_vyron_knowledge";
+} from "./server_vyron_knowledge.ts";
+import { registerAttendanceRoutes } from "./server_attendance.ts";
 
 const execPromise = promisify(exec);
 
@@ -114,18 +115,19 @@ Respond ONLY with a JSON object in this format:
   "error": "Compiler or runtime error message here, or empty string if no error"
 }`;
 
-    const models = ["gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-3.8-flash"];
+    const models = [FAST_TEXT_MODEL, PRIMARY_TEXT_MODEL];
     let parsed: any = null;
 
     for (const m of models) {
       try {
+        const execConfig = buildSafeModelConfig(m, {
+          responseMimeType: "application/json",
+          temperature: 0.1,
+        }, { answerMode: "flash", enableHighThinking: false });
         const response = await ai.models.generateContent({
           model: m,
           contents: prompt,
-          config: {
-            responseMimeType: "application/json",
-            temperature: 0.1,
-          }
+          config: execConfig,
         });
         if (response.text) {
           try {
@@ -1038,15 +1040,14 @@ Working Mode: ${workingMode.toUpperCase()}
 Active File: ${activeFile || 'None selected'}`;
 
     const { response } = await generateContentWithResilience(ai, {
-      primaryModel: "gemini-3.8-flash",
-      fallbackModels: ["gemini-flash-latest", "gemini-3.1-flash-lite"],
+      primaryModel: PRIMARY_TEXT_MODEL,
+      fallbackModels: [FAST_TEXT_MODEL],
       contents: [
         { text: systemPrompt },
         { text: userMessage }
       ],
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      }
+      answerMode: "lite",
+      enableHighThinking: false,
     });
 
     const fullReply = response.text || "No response generated";
@@ -1278,8 +1279,31 @@ const ADMIN_USERNAME = (process.env.ADMIN_USERNAME || "mr_vishal372").trim().toL
 const PORTFOLIO_DATA_PATH = path.join(process.cwd(), "data", "portfolio_data.json");
 const PORTFOLIO_BACKUP_PATH = path.join(process.cwd(), "data", "portfolio_permanent_backup.json");
 const ADMIN_AVATAR_PATH = path.join(process.cwd(), "data", "admin_avatar.txt");
+const VYRON_AVATAR_PATH = path.join(process.cwd(), "data", "vyron_ai_avatar.txt");
 const USER_PROFILE_DATA_PATH = path.join(process.cwd(), "data", "user_profile.json");
 const YOUTUBE_VIDEOS_DATA_PATH = path.join(process.cwd(), "data", "youtube_videos.json");
+
+function loadServerVyronAvatar(): string | null {
+  try {
+    if (fs.existsSync(VYRON_AVATAR_PATH)) {
+      const content = fs.readFileSync(VYRON_AVATAR_PATH, "utf-8").trim();
+      if (content.length > 0) return content;
+    }
+  } catch (e) {
+    console.warn("Failed to read vyron_ai_avatar.txt:", e);
+  }
+  return null;
+}
+
+function saveServerVyronAvatar(avatarUrl: string): void {
+  try {
+    const dataDir = path.join(process.cwd(), "data");
+    if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(VYRON_AVATAR_PATH, avatarUrl, "utf-8");
+  } catch (e) {
+    console.error("Failed to write vyron_ai_avatar.txt:", e);
+  }
+}
 
 function loadServerYoutubeVideos(): any[] {
   try {
@@ -1385,6 +1409,42 @@ try {
   }
 } catch (e) {}
 
+function isCustomServerAvatar(url: unknown): url is string {
+  if (typeof url !== "string") return false;
+  const trimmed = url.trim();
+  if (
+    !trimmed ||
+    trimmed === "/logo.png" ||
+    trimmed === "/default-avatar.svg" ||
+    trimmed === "/profile.png.jpeg" ||
+    trimmed === "/profile.svg" ||
+    trimmed === "/profile.png" ||
+    trimmed === "/profile.jpg" ||
+    trimmed === "undefined" ||
+    trimmed === "null"
+  ) {
+    return false;
+  }
+  if (trimmed.startsWith("data:image/svg+xml") && trimmed.includes("flagRing") && trimmed.includes("faceGrad")) {
+    return false;
+  }
+  return true;
+}
+
+function normalizeServerAvatar(url: unknown): string {
+  return isCustomServerAvatar(url) ? url.trim() : "/profile.png.jpeg";
+}
+
+function syncServerAvatarBackup(avatarUrl: string): void {
+  try {
+    if (isCustomServerAvatar(avatarUrl)) {
+      fs.writeFileSync(ADMIN_AVATAR_PATH, avatarUrl, "utf-8");
+    } else if (fs.existsSync(ADMIN_AVATAR_PATH)) {
+      fs.unlinkSync(ADMIN_AVATAR_PATH);
+    }
+  } catch {}
+}
+
 // Restore admin portfolio from Cloud Firestore on server startup so redeployments NEVER wipe data
 async function restorePortfolioFromFirestoreOnBoot() {
   try {
@@ -1395,9 +1455,18 @@ async function restorePortfolioFromFirestoreOnBoot() {
     if (snap.exists()) {
       const data = snap.data();
       if (data.personalPortfolio && (data.personalPortfolio.fullName || data.personalPortfolio.avatarUrl)) {
-        const cloudPortfolio = data.personalPortfolio;
-        const cloudUpdatedAt = cloudPortfolio.updatedAt || 
-          (data.updatedAt ? (typeof data.updatedAt === "number" ? data.updatedAt : new Date(data.updatedAt).getTime()) : 0);
+        const cloudPortfolio = { ...data.personalPortfolio };
+        const portfolioTs = typeof cloudPortfolio.updatedAt === "number" ? cloudPortfolio.updatedAt : 0;
+        const docTs = data.updatedAt
+          ? (typeof data.updatedAt === "number" ? data.updatedAt : new Date(data.updatedAt).getTime() || 0)
+          : 0;
+        const cloudUpdatedAt = Math.max(portfolioTs, docTs);
+        cloudPortfolio.avatarUrl = docTs > portfolioTs && ("avatarUrl" in data)
+          ? normalizeServerAvatar(data.avatarUrl)
+          : (isCustomServerAvatar(cloudPortfolio.avatarUrl)
+              ? cloudPortfolio.avatarUrl.trim()
+              : (portfolioTs > 0 ? "/profile.png.jpeg" : normalizeServerAvatar(data.avatarUrl)));
+        cloudPortfolio.updatedAt = cloudUpdatedAt || cloudPortfolio.updatedAt;
 
         let localPortfolio: any = null;
         if (fs.existsSync(PORTFOLIO_DATA_PATH)) {
@@ -1411,9 +1480,15 @@ async function restorePortfolioFromFirestoreOnBoot() {
           if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
           fs.writeFileSync(PORTFOLIO_DATA_PATH, JSON.stringify(cloudPortfolio, null, 2), "utf-8");
           try { fs.writeFileSync(PORTFOLIO_BACKUP_PATH, JSON.stringify(cloudPortfolio, null, 2), "utf-8"); } catch {}
-          if (cloudPortfolio.avatarUrl && cloudPortfolio.avatarUrl !== "/profile.png.jpeg") {
-            try { fs.writeFileSync(ADMIN_AVATAR_PATH, cloudPortfolio.avatarUrl, "utf-8"); } catch {}
-          }
+          syncServerAvatarBackup(cloudPortfolio.avatarUrl);
+          try {
+            const currentProfile = fs.existsSync(USER_PROFILE_DATA_PATH)
+              ? JSON.parse(fs.readFileSync(USER_PROFILE_DATA_PATH, "utf-8"))
+              : {};
+            currentProfile.avatarUrl = cloudPortfolio.avatarUrl;
+            if (cloudPortfolio.fullName) currentProfile.name = cloudPortfolio.fullName;
+            fs.writeFileSync(USER_PROFILE_DATA_PATH, JSON.stringify(currentProfile, null, 2), "utf-8");
+          } catch {}
           globalPortfolioUpdatedAt = cloudUpdatedAt;
           console.log("✅ Boot sync: Successfully restored admin portfolio from Cloud Firestore! UpdatedAt:", cloudUpdatedAt);
         }
@@ -1435,6 +1510,12 @@ async function restorePortfolioFromFirestoreOnBoot() {
             youtubeVideosUpdatedAt: Date.now()
           }, { merge: true }).catch(() => {});
         }
+      }
+
+      // Check and restore Vyron AI custom avatar from Firestore
+      if (data.vyronAiAvatar && typeof data.vyronAiAvatar === "string" && data.vyronAiAvatar.trim()) {
+        saveServerVyronAvatar(data.vyronAiAvatar);
+        console.log("✅ Boot sync: Restored Vyron AI custom avatar from Cloud Firestore!");
       }
     }
   } catch (err) {
@@ -1646,6 +1727,7 @@ app.post("/api/admin/save-portfolio", (req, res) => {
 
     const now = Date.now();
     portfolio.updatedAt = now;
+    portfolio.avatarUrl = normalizeServerAvatar(portfolio.avatarUrl);
     globalPortfolioUpdatedAt = now;
 
     // Save to portfolio_data.json and permanent backup
@@ -1662,7 +1744,7 @@ app.post("/api/admin/save-portfolio", (req, res) => {
           personalPortfolio: portfolio,
           ownerUid: "admin_owner",
           name: portfolio.fullName || "",
-          avatarUrl: portfolio.avatarUrl || "",
+          avatarUrl: portfolio.avatarUrl,
           coverBannerUrl: portfolio.coverBannerUrl || "",
           updatedAt: now,
           portfolioLastUpdated: new Date().toISOString()
@@ -1672,21 +1754,18 @@ app.post("/api/admin/save-portfolio", (req, res) => {
       console.warn("Server Firestore dual save note:", fsSaveErr);
     }
 
-    // Persist custom avatar to dedicated backup file
-    if (portfolio.avatarUrl && typeof portfolio.avatarUrl === "string" && portfolio.avatarUrl.trim() !== "" && portfolio.avatarUrl !== "/profile.png.jpeg" && portfolio.avatarUrl !== "/logo.png") {
-      try {
-        fs.writeFileSync(ADMIN_AVATAR_PATH, portfolio.avatarUrl, "utf-8");
-      } catch {}
-    }
+    // Persist or remove custom avatar backup file to match canonical avatarUrl
+    syncServerAvatarBackup(portfolio.avatarUrl);
 
-    // Keep user_profile.json synchronized with updated name & avatar photo
+    // Keep user_profile.json synchronized with updated name & avatar photo (including resets)
     try {
       let currentProfile: any = {};
       if (fs.existsSync(USER_PROFILE_DATA_PATH)) {
         currentProfile = JSON.parse(fs.readFileSync(USER_PROFILE_DATA_PATH, "utf-8"));
       }
       if (portfolio.fullName) currentProfile.name = portfolio.fullName;
-      if (portfolio.avatarUrl) currentProfile.avatarUrl = portfolio.avatarUrl;
+      currentProfile.avatarUrl = portfolio.avatarUrl;
+      currentProfile.updatedAt = now;
       if (portfolio.shortBio || portfolio.aboutMe) currentProfile.aboutMe = portfolio.shortBio || portfolio.aboutMe;
       if (portfolio.email) currentProfile.email = portfolio.email;
       if (portfolio.phone) currentProfile.mobile = portfolio.phone;
@@ -1840,6 +1919,67 @@ app.post("/api/admin/videos", (req, res) => {
   }
 });
 
+// ==========================================
+// VYRON AI AVATAR & PHOTO SHOWCASE API
+// ==========================================
+// 4.3. Public Vyron AI Avatar Retrieval (Instant across all phones and web visitors)
+app.get("/api/vyron/avatar", (req, res) => {
+  try {
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate, max-age=0");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
+    const avatarUrl = loadServerVyronAvatar();
+    res.json({ success: true, avatarUrl });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "Failed to load Vyron avatar" });
+  }
+});
+
+// 4.4. Admin Protected Vyron AI Avatar Update (ONLY Admin can set or change photo!)
+app.post("/api/admin/vyron-avatar", (req, res) => {
+  if (!verifyAdminSession(req)) {
+    return res.status(401).json({ error: "Access Denied: Only Admin can change Vyron AI photo" });
+  }
+
+  try {
+    const { avatarUrl } = req.body || {};
+    if (avatarUrl === undefined || avatarUrl === null) {
+      return res.status(400).json({ error: "avatarUrl is required" });
+    }
+
+    const cleanAvatar = typeof avatarUrl === "string" ? avatarUrl.trim() : "";
+    saveServerVyronAvatar(cleanAvatar);
+
+    // Dual save to Cloud Firestore for cross-device mobile synchronization
+    const now = Date.now();
+    try {
+      const db = initServerFirestore();
+      if (db) {
+        setDoc(doc(db, "public_profiles", "owner"), {
+          vyronAiAvatar: cleanAvatar,
+          vyronAiAvatarUpdatedAt: now
+        }, { merge: true }).catch((e) => console.warn("Server Firestore vyron avatar save note:", e));
+      }
+    } catch (fsErr) {
+      console.warn("Firestore dual save vyron avatar error:", fsErr);
+    }
+
+    // Sub-second SSE broadcast to all connected devices, tabs, and public visitors!
+    broadcastServerUpdate("VYRON_AVATAR_UPDATED", {
+      avatarUrl: cleanAvatar,
+      updatedAt: now
+    });
+
+    res.json({
+      success: true,
+      avatarUrl: cleanAvatar,
+      message: "Vyron AI photo updated successfully by Admin"
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "Failed to save Vyron AI photo" });
+  }
+});
+
 // 5. Lightweight Portfolio Version Endpoint for Fast Polling across all devices
 app.get("/api/portfolio/version", (req, res) => {
   res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate, max-age=0");
@@ -1868,14 +2008,19 @@ app.get("/api/portfolio", (req, res) => {
     }
 
     if (savedPortfolio) {
-      // Check if custom avatar is in dedicated backup file
-      if ((!savedPortfolio.avatarUrl || savedPortfolio.avatarUrl === "/profile.png.jpeg") && fs.existsSync(ADMIN_AVATAR_PATH)) {
+      savedPortfolio.avatarUrl = normalizeServerAvatar(savedPortfolio.avatarUrl);
+      // Only fall back to dedicated avatar backup if no custom avatar is present and backup is valid
+      if (!isCustomServerAvatar(savedPortfolio.avatarUrl) && fs.existsSync(ADMIN_AVATAR_PATH)) {
         try {
           const av = fs.readFileSync(ADMIN_AVATAR_PATH, "utf-8").trim();
-          if (av) savedPortfolio.avatarUrl = av;
+          if (isCustomServerAvatar(av)) savedPortfolio.avatarUrl = av;
         } catch {}
       }
-      return res.json({ portfolio: savedPortfolio, updatedAt: globalPortfolioUpdatedAt, status: "ok" });
+      return res.json({
+        portfolio: savedPortfolio,
+        updatedAt: savedPortfolio.updatedAt || globalPortfolioUpdatedAt,
+        status: "ok"
+      });
     }
 
     // Build sensible initial data from founder profile
@@ -2015,9 +2160,17 @@ app.post("/api/admin/save-profile", (req, res) => {
     const dataDir = path.join(process.cwd(), "data");
     if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
 
+    const now = Date.now();
+    const hasAvatarField = Object.prototype.hasOwnProperty.call(profile, "avatarUrl");
+    if (hasAvatarField) {
+      profile.avatarUrl = normalizeServerAvatar(profile.avatarUrl);
+    }
+    profile.updatedAt = now;
+
     fs.writeFileSync(USER_PROFILE_DATA_PATH, JSON.stringify(profile, null, 2), "utf-8");
 
-    // Also synchronize portfolio_data.json
+    // Also synchronize portfolio_data.json, backup, founder_profile.json, and admin_avatar.txt
+    let updatedPortfolioPayload: any = null;
     try {
       let currentPortfolio: any = {};
       if (fs.existsSync(PORTFOLIO_DATA_PATH)) {
@@ -2028,7 +2181,7 @@ app.post("/api/admin/save-profile", (req, res) => {
         currentPortfolio.fullName = profile.name;
         changed = true;
       }
-      if (profile.avatarUrl && profile.avatarUrl !== currentPortfolio.avatarUrl) {
+      if (hasAvatarField && profile.avatarUrl !== currentPortfolio.avatarUrl) {
         currentPortfolio.avatarUrl = profile.avatarUrl;
         changed = true;
       }
@@ -2045,34 +2198,42 @@ app.post("/api/admin/save-profile", (req, res) => {
         changed = true;
       }
       if (changed) {
-        const nowTime = Date.now();
-        currentPortfolio.updatedAt = nowTime;
-        globalPortfolioUpdatedAt = nowTime;
+        currentPortfolio.updatedAt = now;
+        globalPortfolioUpdatedAt = now;
         fs.writeFileSync(PORTFOLIO_DATA_PATH, JSON.stringify(currentPortfolio, null, 2), "utf-8");
         try {
           fs.writeFileSync(PORTFOLIO_BACKUP_PATH, JSON.stringify(currentPortfolio, null, 2), "utf-8");
         } catch {}
       }
-      if (profile.avatarUrl && typeof profile.avatarUrl === "string" && profile.avatarUrl.trim() !== "" && profile.avatarUrl !== "/profile.png.jpeg" && profile.avatarUrl !== "/logo.png") {
-        try {
-          fs.writeFileSync(ADMIN_AVATAR_PATH, profile.avatarUrl, "utf-8");
-        } catch {}
+      if (hasAvatarField) {
+        syncServerAvatarBackup(profile.avatarUrl);
       }
+      updatedPortfolioPayload = Object.keys(currentPortfolio).length > 0 ? currentPortfolio : null;
     } catch (e) {
       console.warn("Portfolio sync notice from save-profile:", e);
     }
 
-    const now = Date.now();
-    globalPortfolioUpdatedAt = now;
-
-    // Sub-second broadcast to all connected devices, tabs, and public visitors!
-    let updatedPortfolioPayload = null;
+    // Keep Cloud Firestore synchronized on profile save as well
     try {
-      if (fs.existsSync(PORTFOLIO_DATA_PATH)) {
-        updatedPortfolioPayload = JSON.parse(fs.readFileSync(PORTFOLIO_DATA_PATH, "utf-8"));
+      const db = initServerFirestore();
+      if (db && (updatedPortfolioPayload || hasAvatarField)) {
+        const cloudUpdate: Record<string, any> = {
+          ownerUid: "admin_owner",
+          updatedAt: now,
+          portfolioLastUpdated: new Date().toISOString(),
+        };
+        if (profile.name) cloudUpdate.name = profile.name;
+        if (hasAvatarField) cloudUpdate.avatarUrl = profile.avatarUrl;
+        if (updatedPortfolioPayload) cloudUpdate.personalPortfolio = updatedPortfolioPayload;
+        setDoc(doc(db, "public_profiles", "owner"), cloudUpdate, { merge: true }).catch((e) =>
+          console.warn("Server Firestore profile save note:", e)
+        );
       }
     } catch {}
 
+    globalPortfolioUpdatedAt = now;
+
+    // Sub-second broadcast to all connected devices, tabs, and public visitors!
     broadcastServerUpdate("PROFILE_UPDATED", {
       profile,
       portfolio: updatedPortfolioPayload,
@@ -2088,9 +2249,22 @@ app.post("/api/admin/save-profile", (req, res) => {
 // 7. Public User Profile Retrieval
 app.get("/api/profile", (req, res) => {
   try {
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate, max-age=0");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
+
+    let canonicalPortfolioAvatar: string | null = null;
+    if (fs.existsSync(PORTFOLIO_DATA_PATH)) {
+      try {
+        const p = JSON.parse(fs.readFileSync(PORTFOLIO_DATA_PATH, "utf-8"));
+        canonicalPortfolioAvatar = normalizeServerAvatar(p?.avatarUrl);
+      } catch {}
+    }
+
     if (fs.existsSync(USER_PROFILE_DATA_PATH)) {
-      const raw = fs.readFileSync(USER_PROFILE_DATA_PATH, "utf-8");
-      return res.json({ profile: JSON.parse(raw), status: "ok" });
+      const parsed = JSON.parse(fs.readFileSync(USER_PROFILE_DATA_PATH, "utf-8"));
+      parsed.avatarUrl = canonicalPortfolioAvatar ?? normalizeServerAvatar(parsed.avatarUrl);
+      return res.json({ profile: parsed, status: "ok" });
     }
     return res.json({ profile: null, status: "none" });
   } catch (err: any) {
@@ -2263,45 +2437,165 @@ The free Gemini API request quota is temporarily cooling down. Please **wait 1�
 💡 *Tip: Questions about Vyron AI's founder (Vishal Yadav), Bhagavad Gita verses, and offline utility guides are always available.*`;
 }
 
-// Helper for calling Gemini with Automatic Retry & Fallback to handle 503 / 429 high demand & quota limits
+// Active free-tier Gemini text models from @google/genai guidelines
+const PRIMARY_TEXT_MODEL = "gemini-4-hydrogen";
+const FAST_TEXT_MODEL = "gemini-3.5-flash-lite";
+
+function normalizeRequestedTextModel(model: unknown, effectiveMode: string, enableHighThinking: boolean): string {
+  const defaultModel = effectiveMode === "flash" && !enableHighThinking ? FAST_TEXT_MODEL : PRIMARY_TEXT_MODEL;
+  if (typeof model !== "string" || !model.trim()) return defaultModel;
+  const cleaned = model.trim();
+  const legacyOrUnavailable = new Set([
+    "gemini-1.5-flash",
+    "gemini-1.5-pro",
+    "gemini-pro",
+    "gemini-2.0-flash",
+    "gemini-2.0-pro",
+    "gemini-2.0-flash-thinking",
+    "gemini-3.1-flash-lite",
+    "gemini-3.1-pro-preview",
+    "gemini-3.8-flash",
+    "gemini-flash-latest",
+  ]);
+  if (legacyOrUnavailable.has(cleaned)) return defaultModel;
+  return cleaned;
+}
+
+function buildSafeModelConfig(
+  model: string,
+  baseConfig: Record<string, any> = {},
+  options: { answerMode?: string; enableHighThinking?: boolean } = {}
+): Record<string, any> {
+  const next: Record<string, any> = { ...baseConfig };
+  const isGemini4 = model.startsWith("gemini-4-");
+
+  if (isGemini4) {
+    // Gemini 4 models reject deprecated sampling controls, thinkingBudget, and tight maxOutputTokens can starve thinking.
+    delete next.temperature;
+    delete next.topP;
+    delete next.topK;
+    delete next.candidateCount;
+    delete next.maxOutputTokens;
+
+    const level =
+      options.enableHighThinking || options.answerMode === "pro"
+        ? ThinkingLevel.HIGH
+        : options.answerMode === "flash"
+          ? ThinkingLevel.LOW
+          : ThinkingLevel.MEDIUM;
+    next.thinkingConfig = { thinkingLevel: level };
+  } else {
+    // gemini-3.5-flash-lite runs fastest with its default minimal thinking and accepts standard config fields.
+    delete next.thinkingConfig;
+  }
+
+  return next;
+}
+
+function sanitizeChatHistory(history: unknown, latestUserText: string): Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> {
+  const contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [];
+
+  if (Array.isArray(history)) {
+    const recent = history.length > 24 ? history.slice(-20) : history;
+    for (const item of recent) {
+      if (!item || typeof item !== "object") continue;
+      const rawText = typeof (item as any).text === "string" ? (item as any).text.trim() : "";
+      if (!rawText) continue;
+      const role: "user" | "model" = (item as any).role === "user" ? "user" : "model";
+      // Skip prior UI error alerts so they do not confuse subsequent turns
+      if (role === "model" && rawText.startsWith("⚠️")) continue;
+      // Ensure conversation starts with a user turn
+      if (contents.length === 0 && role !== "user") continue;
+
+      const prev = contents[contents.length - 1];
+      if (prev && prev.role === role) {
+        prev.parts[0].text = `${prev.parts[0].text}\n\n${rawText}`;
+      } else {
+        contents.push({ role, parts: [{ text: rawText }] });
+      }
+    }
+  }
+
+  const finalText = latestUserText.trim();
+  const last = contents[contents.length - 1];
+  if (last && last.role === "user") {
+    last.parts[0].text = `${last.parts[0].text}\n\n${finalText}`;
+  } else {
+    contents.push({ role: "user", parts: [{ text: finalText }] });
+  }
+
+  return contents;
+}
+
+function formatUpstreamAiError(err: any, userMessage = ""): { status: number; message: string } {
+  const raw = String(err?.message || err || "");
+  const isHi = /[\u0900-\u097F]/.test(userMessage);
+
+  if (raw.includes("GEMINI_API_KEY") || raw.includes("API_KEY_INVALID") || raw.includes("PERMISSION_DENIED") || err?.status === 403) {
+    return {
+      status: 503,
+      message: isHi
+        ? "Gemini API key उपलब्ध या मान्य नहीं है। कृपया Settings > Secrets पैनल में अपनी API key जांचें।"
+        : "The Gemini API key is missing or invalid. Please check your key in the Settings > Secrets panel.",
+    };
+  }
+
+  if (raw.includes("429") || raw.includes("RESOURCE_EXHAUSTED") || /quota/i.test(raw)) {
+    return {
+      status: 429,
+      message: isHi
+        ? "Gemini API की रेट लिमिट / कोटा अभी पूरा हो गया है। कृपया कुछ सेकंड रुककर फिर से कोशिश करें या Settings > Secrets में बिलिंग-इनेबल्ड key चुनें।"
+        : "Gemini API rate limit or quota has been reached. Please wait a moment and try again, or select a billing-enabled key in Settings > Secrets.",
+    };
+  }
+
+  if (raw.includes("503") || raw.includes("UNAVAILABLE") || /high demand/i.test(raw)) {
+    return {
+      status: 503,
+      message: isHi
+        ? "AI सर्वर पर अभी अस्थायी रूप से ज़्यादा लोड है। कृपया कुछ सेकंड बाद दोबारा प्रयास करें।"
+        : "The AI service is temporarily experiencing high demand. Please try again in a few seconds.",
+    };
+  }
+
+  return {
+    status: 502,
+    message: isHi
+      ? "अभी AI से उत्तर प्राप्त नहीं हो सका। कृपया थोड़ी देर बाद फिर प्रयास करें।"
+      : raw || "Unable to generate a response right now. Please try again.",
+  };
+}
+
+// Helper for calling Gemini with Automatic Retry & Fallback across active models
 async function generateContentWithResilience(ai: any, {
-  primaryModel = "gemini-3.1-flash-lite",
-  fallbackModels = ["gemini-flash-latest", "gemini-3.8-flash"],
+  primaryModel = PRIMARY_TEXT_MODEL,
+  fallbackModels = [FAST_TEXT_MODEL],
   contents,
   config = {},
+  answerMode = "lite",
   enableHighThinking = false,
 }: {
   primaryModel?: string;
   fallbackModels?: string[];
   contents: any;
   config?: any;
+  answerMode?: string;
   enableHighThinking?: boolean;
 }) {
+  const resolvedPrimary = normalizeRequestedTextModel(primaryModel, answerMode, enableHighThinking);
+  const resolvedFallbacks = fallbackModels.map(m => normalizeRequestedTextModel(m, "flash", false));
   const modelsToTry = [
-    primaryModel || "gemini-3.1-flash-lite",
-    ...fallbackModels.filter(m => m !== primaryModel),
-    "gemini-3.1-flash-lite",
-    "gemini-flash-latest",
-    "gemini-3.8-flash",
-  ].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i); // unique valid models list
+    resolvedPrimary,
+    ...resolvedFallbacks,
+    PRIMARY_TEXT_MODEL,
+    FAST_TEXT_MODEL,
+  ].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
 
   let lastError: any = null;
 
   for (let mIndex = 0; mIndex < modelsToTry.length; mIndex++) {
     const currentModel = modelsToTry[mIndex];
-    const currentConfig = { ...config };
-    
-    // Configure model-specific latency & thinking optimization:
-    if (currentModel === "gemini-3.1-pro-preview") {
-      if (enableHighThinking) {
-        currentConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
-      } else {
-        currentConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-      }
-    } else {
-      // Standard models (gemini-3.1-flash-lite, gemini-3.8-flash, gemini-flash-latest)
-      delete currentConfig.thinkingConfig;
-    }
+    const currentConfig = buildSafeModelConfig(currentModel, config, { answerMode, enableHighThinking });
 
     try {
       const response = await ai.models.generateContent({
@@ -2309,23 +2603,28 @@ async function generateContentWithResilience(ai: any, {
         contents,
         config: currentConfig,
       });
+      if (!response?.text || !response.text.trim()) {
+        throw new Error(`Model ${currentModel} returned an empty text response.`);
+      }
       return { response, modelUsed: currentModel };
     } catch (err: any) {
       lastError = err;
       const errMsg = err?.message || String(err);
-      const is429 = errMsg.includes("429") || errMsg.includes("RESOURCE_EXHAUSTED") || errMsg.includes("quota") || errMsg.includes("Quota exceeded");
+      console.warn(`[Gemini Resilience] ${currentModel} failed:`, err?.status || "", errMsg.slice(0, 220));
+      const isRetryable =
+        errMsg.includes("429") ||
+        errMsg.includes("503") ||
+        errMsg.includes("RESOURCE_EXHAUSTED") ||
+        errMsg.includes("UNAVAILABLE");
 
-      // If 429 quota reached, wait 300ms before trying the next fallback to prevent rapid cascading rate-limit hits
-      if (is429) {
-        await new Promise(r => setTimeout(r, 300));
+      if (isRetryable && mIndex < modelsToTry.length - 1) {
+        await new Promise(r => setTimeout(r, 400 * (mIndex + 1)));
       }
-
-      // If 503 high demand or temporary failure, quietly continue to next resilient model
       continue;
     }
   }
 
-  throw lastError || new Error("AI service is temporarily busy. Please try again in a few moments.");
+  throw lastError || new Error("AI service could not complete the request.");
 }
 
 // Helper for calling Gemini
@@ -2335,10 +2634,11 @@ async function generateAiText(prompt: string, systemInstruction?: string, domain
   const fullSystemInstruction = (systemInstruction || "You are Vyron AI, the intelligent engine powering BharatJugaad, an AI Super App tailored for Indian users. Speak clearly, concisely, with helpful Indian cultural empathy and practical advice in English and Hindi when applicable.") + "\n\n" + founderSnippet;
   try {
     const { response } = await generateContentWithResilience(ai, {
-      primaryModel: "gemini-3.1-flash-lite",
-      fallbackModels: ["gemini-flash-latest", "gemini-3.8-flash"],
+      primaryModel: FAST_TEXT_MODEL,
+      fallbackModels: [PRIMARY_TEXT_MODEL],
       contents: prompt,
-      enableHighThinking: false, // Ultra-fast direct answers for utility modules
+      answerMode: "flash",
+      enableHighThinking: false,
       config: {
         systemInstruction: fullSystemInstruction,
         temperature: 0.6,
@@ -2702,30 +3002,20 @@ Response language: ENGLISH. Be clear, empathetic, structured, and helpful. Use b
 
     const ai = getAiClient();
     
-    // Construct contents array with history
-    const contents: any[] = [];
-    if (history && Array.isArray(history)) {
-      history.forEach((msg: any) => {
-        contents.push({
-          role: msg.role === 'user' ? 'user' : 'model',
-          parts: [{ text: msg.text }]
-        });
-      });
-    }
-    
-    const userPromptWithContext = dataContext 
+    const userPromptWithContext = dataContext
       ? `[System Note: Context provided from User Data]\nUser Query: ${prompt}`
       : prompt;
 
-    contents.push({ role: 'user', parts: [{ text: userPromptWithContext }] });
+    const contents = sanitizeChatHistory(history, userPromptWithContext);
 
     const { response, modelUsed } = await generateContentWithResilience(ai, {
-      primaryModel: "gemini-3.1-flash-lite",
-      fallbackModels: ["gemini-flash-latest", "gemini-3.8-flash"],
+      primaryModel: PRIMARY_TEXT_MODEL,
+      fallbackModels: [FAST_TEXT_MODEL],
       contents,
+      answerMode: "lite",
       config: {
         systemInstruction: sys,
-        temperature: 0.7,
+        temperature: 0.6,
       },
     });
 
@@ -2947,93 +3237,154 @@ BE ACCURATE. BE DIRECT. EXPLAIN LIKE A SMART TOPPER TEACHER.
 STRUCTURE LIKE CLEAN COLORED NOTES WITH CONTEXTUAL EMOJIS & RESPONSIVE DIAGRAMS. 🧠✨`;
 }
 
+/**
+ * Intelligent Long-Text & Document Analysis Pipeline
+ * Detects input length, paragraph structure, word count, and builds comprehensive instructions.
+ */
+function analyzeAndPrepareLongTextInput(text: string): {
+  isLongDocument: boolean;
+  wordCount: number;
+  charCount: number;
+  paragraphCount: number;
+  comprehensiveDirective: string;
+  recommendedModel: string;
+  recommendedMaxTokens: number;
+  processedText: string;
+} {
+  const charCount = text ? text.length : 0;
+  const words = text ? text.trim().split(/\s+/).filter(Boolean) : [];
+  const wordCount = words.length;
+  const paragraphs = text ? text.split(/\n\s*\n/).filter(p => p.trim().length > 0) : [];
+  const paragraphCount = paragraphs.length;
+
+  const isLongDocument = wordCount > 180 || charCount > 1200 || paragraphCount > 2;
+
+  let comprehensiveDirective = "";
+  if (isLongDocument) {
+    comprehensiveDirective = `
+=== [VYRON AI COMPREHENSIVE DOCUMENT READING & SYNTHESIS DIRECTIVE] ===
+The user has submitted an extensive text document (${wordCount} words, ${paragraphCount} paragraphs).
+CRITICAL REQUIREMENTS FOR ACCURACY & COMPREHENSION:
+1. COMPLETE READING MANDATE: You MUST read, analyze, and comprehend EVERY paragraph, section, code snippet, and sentence from the beginning to the very end before generating your answer.
+2. CROSS-PARAGRAPH CONTEXT RETENTION: Actively connect concepts, numerical data, arguments, requirements, and questions mentioned in earlier sections with later sections. Never isolate paragraphs.
+3. ABSOLUTE FIDELITY (NO HALLUCINATIONS / NO MISSING SECTIONS): Address all parts of the user's document and questions thoroughly. Never claim or pretend that text was truncated or cut off.
+4. RESPONSE STRUCTURE & CLARITY: Present the final response in clear, well-structured sections with headings, bullet points, comparisons, code blocks, or step-by-step points as appropriate.
+5. MULTILINGUAL SUPPORT: Respond faithfully in the language used by the user (Hindi, English, or natural Hinglish), maintaining full technical depth.`;
+  }
+
+  const recommendedModel = PRIMARY_TEXT_MODEL;
+  const recommendedMaxTokens = isLongDocument ? 8192 : (wordCount > 100 ? 4096 : 2400);
+
+  return {
+    isLongDocument,
+    wordCount,
+    charCount,
+    paragraphCount,
+    comprehensiveDirective,
+    recommendedModel,
+    recommendedMaxTokens,
+    processedText: text,
+  };
+}
+
+// Helper to assemble Vyron AI system instructions cleanly with the rich master persona + role boundaries
+function buildCombinedVyronInstruction(options: {
+  isAdmin: boolean;
+  vyronAiMode?: "learn" | "analyze" | "developer";
+  effectiveMode: string;
+  customInstruction?: string;
+  fileList: string[];
+  founderProfile?: any;
+  comprehensiveDirective?: string;
+}): string {
+  const founderContext = buildFounderContextSnippet(options.founderProfile);
+  const roleInstruction = buildRoleBasedSystemInstruction({
+    isAdmin: options.isAdmin,
+    vyronAiMode: options.vyronAiMode,
+    answerMode: options.effectiveMode,
+    customInstruction: options.customInstruction,
+    fileList: options.fileList,
+  });
+
+  // When no external custom instruction overrides the persona (Vyron AI chat modal), restore the full smart-teacher formatting prompt
+  const hasCustomOverride = Boolean(options.customInstruction && options.customInstruction.trim().length > 0);
+  const masterStyleInstruction = hasCustomOverride
+    ? ""
+    : getVyronMasterSystemInstruction(undefined, options.effectiveMode);
+
+  return [
+    masterStyleInstruction,
+    roleInstruction,
+    founderContext,
+    options.comprehensiveDirective,
+  ].filter(Boolean).join("\n\n");
+}
+
+function collectAdminFileList(isAdmin: boolean): string[] {
+  if (!isAdmin) return [];
+  const fileList: string[] = [];
+  const tree = getFileTree(process.cwd());
+  function flatten(nodes: any[]) {
+    for (const n of nodes) {
+      if (n.type === "file") fileList.push(n.path);
+      if (n.children) flatten(n.children);
+    }
+  }
+  flatten(tree);
+  return fileList;
+}
+
 // 8. Vyron AI Multi-Turn Chat & High Thinking Endpoint
 app.post("/api/ai/chat", async (req, res) => {
   try {
     const { message, history, model, enableHighThinking, systemInstruction, founderProfile, answerMode, vyronAiMode } = req.body;
-    if (!message) return res.status(400).json({ error: "Message is required" });
+    if (!message || typeof message !== "string" || !message.trim()) {
+      return res.status(400).json({ error: "Message is required" });
+    }
 
-    // 1. Authenticate role on the backend (never trust user prompt or client claims)
     const isAdmin = verifyAdminSession(req);
-
-    // 1B. Special Founder Privacy Gate for proprietary source code inquiries by non-admin users
     if (!isAdmin && isAppSourceCodeQuery(message)) {
       return res.json({ result: getSpecialFounderResponse(message), modelUsed: "security-gate" });
     }
 
-    // 1C. Smart Context & Pronoun Resolution (e.g. "What is its use?", "uska use kya hai?", "example do")
-    const { enrichedMessage, detectedSubject } = resolveContextAndFollowUp(message, history);
-
-    // 2. Scan file tree ONLY for authorized admin
-    const fileList: string[] = [];
-    if (isAdmin) {
-      const tree = getFileTree(process.cwd());
-      function flatten(nodes: any[]) {
-        for (const n of nodes) {
-          if (n.type === 'file') fileList.push(n.path);
-          if (n.children) flatten(n.children);
-        }
-      }
-      flatten(tree);
-    }
+    const { enrichedMessage } = resolveContextAndFollowUp(message, history);
+    const longTextMeta = analyzeAndPrepareLongTextInput(enrichedMessage);
+    const effectiveMode = answerMode || (enableHighThinking || longTextMeta.isLongDocument ? "pro" : "lite");
+    const highThinking = Boolean(enableHighThinking) || effectiveMode === "pro";
 
     const ai = getAiClient();
-    const effectiveMode = answerMode || (enableHighThinking ? "pro" : "flash");
-    const selectedModel = model || (effectiveMode === "pro" ? "gemini-3.1-pro-preview" : "gemini-3.1-flash-lite");
-    const founderContext = buildFounderContextSnippet(founderProfile);
-
-    // 3. Build role-based system instruction containing complete app knowledge & access boundaries
-    const roleInstruction = buildRoleBasedSystemInstruction({
+    const selectedModel = normalizeRequestedTextModel(model, effectiveMode, highThinking);
+    const fallbackModels = selectedModel === FAST_TEXT_MODEL ? [PRIMARY_TEXT_MODEL] : [FAST_TEXT_MODEL];
+    const contents = sanitizeChatHistory(history, longTextMeta.processedText);
+    const combinedSystemInstruction = buildCombinedVyronInstruction({
       isAdmin,
       vyronAiMode,
-      answerMode: effectiveMode,
+      effectiveMode,
       customInstruction: systemInstruction,
-      fileList,
+      fileList: collectAdminFileList(isAdmin),
+      founderProfile,
+      comprehensiveDirective: longTextMeta.comprehensiveDirective,
     });
 
-    const contents: any[] = [];
-    if (history && Array.isArray(history)) {
-      history.forEach((m: any) => {
-        contents.push({
-          role: m.role === "user" ? "user" : "model",
-          parts: [{ text: m.text }],
-        });
-      });
-    }
-    contents.push({ role: "user", parts: [{ text: enrichedMessage }] });
-
-    const config: any = {
-      systemInstruction: roleInstruction + "\n\n" + founderContext,
-      temperature: effectiveMode === "flash" ? 0.35 : (effectiveMode === "lite" ? 0.5 : 0.7),
+    const config: Record<string, any> = {
+      systemInstruction: combinedSystemInstruction,
+      temperature: effectiveMode === "flash" ? 0.35 : effectiveMode === "lite" ? 0.55 : 0.7,
     };
 
-    if (effectiveMode === "flash") {
-      config.maxOutputTokens = 900;
-    } else if (effectiveMode === "lite") {
-      config.maxOutputTokens = 1800;
-    } else if (effectiveMode === "pro") {
-      config.maxOutputTokens = 4200;
-    }
-
-    if (enableHighThinking && selectedModel === "gemini-3.1-pro-preview") {
-      config.thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
-    }
-
     const { response, modelUsed } = await generateContentWithResilience(ai, {
-      primaryModel: selectedModel || "gemini-3.1-flash-lite",
-      fallbackModels: ["gemini-flash-latest", "gemini-3.8-flash"],
+      primaryModel: selectedModel,
+      fallbackModels,
       contents,
       config,
-      enableHighThinking: Boolean(enableHighThinking),
+      answerMode: effectiveMode,
+      enableHighThinking: highThinking,
     });
 
-    res.json({ result: response.text, modelUsed });
+    return res.json({ result: response.text, modelUsed });
   } catch (err: any) {
-    const isAdmin = verifyAdminSession(req);
-    return res.json({
-      result: generateSmartFallbackResponse(req.body.message || "", { founderProfile: req.body.founderProfile, isBusy: true, isAdmin }),
-      modelUsed: "fallback-knowledge-engine"
-    });
+    console.error("[/api/ai/chat] Failed:", err?.status || "", err?.message || err);
+    const formatted = formatUpstreamAiError(err, typeof req.body?.message === "string" ? req.body.message : "");
+    return res.status(formatted.status).json({ error: formatted.message });
   }
 });
 
@@ -3041,17 +3392,11 @@ app.post("/api/ai/chat", async (req, res) => {
 app.post("/api/ai/chat-stream", async (req, res) => {
   try {
     const { message, history, model, enableHighThinking, systemInstruction, founderProfile, answerMode, vyronAiMode } = req.body;
-    if (!message) return res.status(400).json({ error: "Message is required" });
+    if (!message || typeof message !== "string" || !message.trim()) {
+      return res.status(400).json({ error: "Message is required" });
+    }
 
-    const ai = getAiClient();
-    const effectiveMode = answerMode || (enableHighThinking ? "pro" : "flash");
-    const selectedModel = model || (effectiveMode === "pro" ? "gemini-3.1-pro-preview" : "gemini-3.1-flash-lite");
-    const founderContext = buildFounderContextSnippet(founderProfile);
-
-    // 1. Authenticate role on the backend (never trust user prompt or client claims)
     const isAdmin = verifyAdminSession(req);
-
-    // 1B. Special Founder Privacy Gate for proprietary source code inquiries by non-admin users
     if (!isAdmin && isAppSourceCodeQuery(message)) {
       const resp = getSpecialFounderResponse(message);
       res.setHeader("Content-Type", "text/event-stream");
@@ -3062,83 +3407,50 @@ app.post("/api/ai/chat-stream", async (req, res) => {
       return res.end();
     }
 
-    // 1C. Smart Context & Pronoun Resolution
-    const { enrichedMessage, detectedSubject } = resolveContextAndFollowUp(message, history);
+    const ai = getAiClient();
+    const { enrichedMessage } = resolveContextAndFollowUp(message, history);
+    const longTextMeta = analyzeAndPrepareLongTextInput(enrichedMessage);
+    const effectiveMode = answerMode || (enableHighThinking || longTextMeta.isLongDocument ? "pro" : "lite");
+    const highThinking = Boolean(enableHighThinking) || effectiveMode === "pro";
 
-    // 2. Scan file tree ONLY for authorized admin
-    const fileList: string[] = [];
-    if (isAdmin) {
-      const tree = getFileTree(process.cwd());
-      function flatten(nodes: any[]) {
-        for (const n of nodes) {
-          if (n.type === 'file') fileList.push(n.path);
-          if (n.children) flatten(n.children);
-        }
-      }
-      flatten(tree);
-    }
-
-    // 3. Build role-based system instruction containing complete app knowledge & access boundaries
-    const roleInstruction = buildRoleBasedSystemInstruction({
+    const selectedModel = normalizeRequestedTextModel(model, effectiveMode, highThinking);
+    const contents = sanitizeChatHistory(history, longTextMeta.processedText);
+    const combinedSystemInstruction = buildCombinedVyronInstruction({
       isAdmin,
       vyronAiMode,
-      answerMode: effectiveMode,
+      effectiveMode,
       customInstruction: systemInstruction,
-      fileList,
+      fileList: collectAdminFileList(isAdmin),
+      founderProfile,
+      comprehensiveDirective: longTextMeta.comprehensiveDirective,
     });
 
-    const contents: any[] = [];
-    if (history && Array.isArray(history)) {
-      history.forEach((m: any) => {
-        contents.push({
-          role: m.role === "user" ? "user" : "model",
-          parts: [{ text: m.text }],
-        });
-      });
-    }
-    contents.push({ role: "user", parts: [{ text: enrichedMessage }] });
-
-    const config: any = {
-      systemInstruction: roleInstruction + "\n\n" + founderContext,
-      temperature: effectiveMode === "flash" ? 0.35 : (effectiveMode === "lite" ? 0.5 : 0.7),
+    const baseConfig: Record<string, any> = {
+      systemInstruction: combinedSystemInstruction,
+      temperature: effectiveMode === "flash" ? 0.35 : effectiveMode === "lite" ? 0.55 : 0.7,
     };
 
-    if (effectiveMode === "flash") {
-      config.maxOutputTokens = 900;
-    } else if (effectiveMode === "lite") {
-      config.maxOutputTokens = 1800;
-    } else if (effectiveMode === "pro") {
-      config.maxOutputTokens = 4200;
-    }
-
-    if (enableHighThinking && selectedModel === "gemini-3.1-pro-preview") {
-      config.thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
-    }
-
-    // Set SSE headers
-    res.setHeader("Content-Type", "text/event-stream");
-    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
     res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
     res.flushHeaders?.();
 
-    // Multi-model streaming resilience: try primary selectedModel, then gemini-3.1-flash-lite, then gemini-flash-latest
     const streamModels = [
-      selectedModel || "gemini-3.1-flash-lite",
-      "gemini-3.1-flash-lite",
-      "gemini-flash-latest",
-      "gemini-3.8-flash",
+      selectedModel,
+      selectedModel === FAST_TEXT_MODEL ? PRIMARY_TEXT_MODEL : FAST_TEXT_MODEL,
     ].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
 
-    let streamedSuccessfully = false;
+    let emittedAnyText = false;
+    let lastError: any = null;
 
     for (const sModel of streamModels) {
+      let emittedForModel = 0;
       try {
-        const streamConfig = { ...config };
-        if (enableHighThinking && sModel === "gemini-3.1-pro-preview") {
-          streamConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
-        } else {
-          delete streamConfig.thinkingConfig;
-        }
+        const streamConfig = buildSafeModelConfig(sModel, baseConfig, {
+          answerMode: effectiveMode,
+          enableHighThinking: highThinking,
+        });
 
         const responseStream = await ai.models.generateContentStream({
           model: sModel,
@@ -3149,59 +3461,57 @@ app.post("/api/ai/chat-stream", async (req, res) => {
         for await (const chunk of responseStream) {
           const text = chunk.text;
           if (text) {
+            emittedForModel += text.length;
+            emittedAnyText = true;
             res.write(`data: ${JSON.stringify({ text, modelUsed: sModel })}\n\n`);
           }
         }
 
-        res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
-        res.end();
-        streamedSuccessfully = true;
-        break;
-      } catch {
-        // Silently proceed to next model or resilient non-streaming generation without noisy console.warn
+        if (emittedForModel > 0) {
+          res.write(`data: ${JSON.stringify({ done: true, modelUsed: sModel })}\n\n`);
+          return res.end();
+        }
+        lastError = new Error(`Model ${sModel} completed stream with empty output.`);
+      } catch (err: any) {
+        lastError = err;
+        console.warn(`[/api/ai/chat-stream] ${sModel} failed (emitted=${emittedForModel}):`, err?.status || "", (err?.message || String(err)).slice(0, 220));
+        if (emittedAnyText) {
+          // Partial text already rendered to user; end stream cleanly instead of splicing a second answer
+          res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+          return res.end();
+        }
       }
     }
 
-    if (!streamedSuccessfully) {
-      // Fallback to resilient non-streaming generateContent and stream its full text smoothly
-      try {
-        const { response, modelUsed } = await generateContentWithResilience(ai, {
-          primaryModel: "gemini-3.1-flash-lite",
-          fallbackModels: ["gemini-flash-latest", "gemini-3.8-flash"],
-          contents,
-          config,
-          enableHighThinking: false,
-        });
+    // If streaming yielded zero output across models, perform a single resilient non-streaming attempt
+    try {
+      const { response, modelUsed } = await generateContentWithResilience(ai, {
+        primaryModel: selectedModel,
+        fallbackModels: streamModels,
+        contents,
+        config: baseConfig,
+        answerMode: effectiveMode,
+        enableHighThinking: highThinking,
+      });
 
-        if (response?.text) {
-          const text = response.text;
-          const words = text.split(" ");
-          const chunkSize = 4;
-          for (let i = 0; i < words.length; i += chunkSize) {
-            const chunkText = words.slice(i, i + chunkSize).join(" ") + (i + chunkSize < words.length ? " " : "");
-            res.write(`data: ${JSON.stringify({ text: chunkText, modelUsed })}\n\n`);
-            await new Promise(r => setTimeout(r, 20));
-          }
-        }
-        res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
-        res.end();
-      } catch {
-        const fallbackText = generateSmartFallbackResponse(message, { founderProfile, isBusy: true, isAdmin });
-        res.write(`data: ${JSON.stringify({ text: fallbackText, modelUsed: "fallback-knowledge-engine" })}\n\n`);
-        res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
-        res.end();
-      }
+      res.write(`data: ${JSON.stringify({ text: response.text, modelUsed })}\n\n`);
+      res.write(`data: ${JSON.stringify({ done: true, modelUsed })}\n\n`);
+      return res.end();
+    } catch (fallbackErr: any) {
+      const errToReport = fallbackErr || lastError;
+      console.error("[/api/ai/chat-stream] All models failed:", errToReport?.status || "", errToReport?.message || errToReport);
+      const formatted = formatUpstreamAiError(errToReport, message);
+      res.write(`data: ${JSON.stringify({ error: formatted.message, done: true })}\n\n`);
+      return res.end();
     }
   } catch (err: any) {
-    const isAdmin = verifyAdminSession(req);
-    const fallbackText = generateSmartFallbackResponse(req.body?.message || "", { founderProfile: req.body?.founderProfile, isBusy: true, isAdmin });
+    console.error("[/api/ai/chat-stream] Error:", err?.status || "", err?.message || err);
+    const formatted = formatUpstreamAiError(err, typeof req.body?.message === "string" ? req.body.message : "");
     if (!res.headersSent) {
-      res.json({ result: fallbackText });
-    } else {
-      res.write(`data: ${JSON.stringify({ text: fallbackText, modelUsed: "fallback-knowledge-engine" })}\n\n`);
-      res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
-      res.end();
+      return res.status(formatted.status).json({ error: formatted.message });
     }
+    res.write(`data: ${JSON.stringify({ error: formatted.message, done: true })}\n\n`);
+    return res.end();
   }
 });
 
@@ -3216,9 +3526,10 @@ app.post("/api/ai/grounding", async (req, res) => {
     const tools: any[] = isMaps ? [{ googleMaps: {} }] : [{ googleSearch: {} }];
 
     const { response } = await generateContentWithResilience(ai, {
-      primaryModel: "gemini-3.8-flash",
-      fallbackModels: ["gemini-3.1-flash-lite", "gemini-flash-latest"],
+      primaryModel: PRIMARY_TEXT_MODEL,
+      fallbackModels: [FAST_TEXT_MODEL],
       contents: prompt,
+      answerMode: "lite",
       config: { tools },
     });
 
@@ -3358,8 +3669,8 @@ OUTPUT SPECIFICATION: 1:1 Aspect ratio, ultra HD 8K, highly detailed, perfect En
     let adviceText = "";
     try {
       const { response: adviceResponse } = await generateContentWithResilience(ai, {
-        primaryModel: "gemini-3.8-flash",
-        fallbackModels: ["gemini-3.1-flash-lite", "gemini-flash-latest"],
+        primaryModel: FAST_TEXT_MODEL,
+        fallbackModels: [PRIMARY_TEXT_MODEL],
         contents: `You are the master designer AI for CIMAGE BCA College Logo.
 Given the parameters:
 Semester: ${semester}
@@ -3441,8 +3752,8 @@ app.get("/api/nearby", async (req, res) => {
 
     try {
       const { response: groundingRes } = await generateContentWithResilience(ai, {
-        primaryModel: "gemini-3.8-flash",
-        fallbackModels: ["gemini-3.1-flash-lite", "gemini-flash-latest"],
+        primaryModel: PRIMARY_TEXT_MODEL,
+        fallbackModels: [FAST_TEXT_MODEL],
         contents: `Find top real verified ${type} shops, centers, and workshops in ${areaName} (Patna, Bihar).
 List 4 to 6 real centers with accurate areas/landmarks.
 IMPORTANT: DO NOT invent fake mobile numbers. Provide real landmark addresses.`,
@@ -3697,8 +4008,8 @@ app.post("/api/ai/analyze-media", async (req, res) => {
     };
 
     const { response } = await generateContentWithResilience(ai, {
-      primaryModel: "gemini-3.8-flash",
-      fallbackModels: ["gemini-flash-latest", "gemini-3.1-flash-lite", "gemini-3.1-pro-preview"],
+      primaryModel: PRIMARY_TEXT_MODEL,
+      fallbackModels: [FAST_TEXT_MODEL],
       contents: { parts: [mediaPart, textPart] },
     });
 
@@ -3731,7 +4042,7 @@ app.post("/api/ai/transcribe", async (req, res) => {
 
     const { response } = await generateContentWithResilience(ai, {
       primaryModel: "gemini-3.5-transcribe",
-      fallbackModels: ["gemini-3.8-flash", "gemini-flash-latest"],
+      fallbackModels: [PRIMARY_TEXT_MODEL, FAST_TEXT_MODEL],
       contents: { parts: [audioPart, textPart] },
     });
 
@@ -3742,16 +4053,22 @@ app.post("/api/ai/transcribe", async (req, res) => {
   }
 });
 
+// Register Attendance Management System API routes
+registerAttendanceRoutes(app, { verifyAdminSession });
+
 async function startServer() {
   try {
-    if (process.env.NODE_ENV !== "production") {
+    const distPath = path.join(process.cwd(), "dist");
+    const hasDist = fs.existsSync(path.join(distPath, "index.html"));
+    const isProduction = process.env.NODE_ENV === "production" || (process.env.npm_lifecycle_event !== "dev" && hasDist);
+
+    if (!isProduction) {
       const vite = await createViteServer({
         server: { middlewareMode: true, hmr: false },
         appType: "spa",
       });
       app.use(vite.middlewares);
     } else {
-      const distPath = path.join(process.cwd(), "dist");
       app.use(express.static(distPath));
       app.get("*", (req, res) => {
         res.sendFile(path.join(distPath, "index.html"));

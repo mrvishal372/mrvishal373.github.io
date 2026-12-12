@@ -340,55 +340,176 @@ export const PRESET_AVATARS: PresetAvatar[] = [
   },
 ];
 
+export const DEFAULT_PROFILE_PHOTO = '/profile.png.jpeg';
+
+const PLACEHOLDER_AVATAR_PATHS = new Set([
+  '',
+  '/logo.png',
+  '/default-avatar.svg',
+  '/profile.png.jpeg',
+  '/profile.svg',
+  '/profile.png',
+  '/profile.jpg',
+  'undefined',
+  'null',
+]);
+
+const isDefaultSvgPlaceholder = (value: string): boolean => {
+  if (value === DEFAULT_AVATAR_DATA_URI) return true;
+  if (!value.startsWith('data:image/svg+xml')) return false;
+  return value.includes('flagRing') && value.includes('faceGrad');
+};
+
 /**
- * Helper to check if an avatar URL is a real user-uploaded or customized photo (not a generic placeholder).
+ * Helper to check if an avatar URL is a real admin-uploaded or customized photo (not a generic placeholder).
  */
 export const isCustomAvatarUrl = (url?: string | null): boolean => {
   if (!url || typeof url !== 'string') return false;
   const trimmed = url.trim();
-  return (
-    trimmed !== '' &&
-    trimmed !== '/logo.png' &&
-    trimmed !== '/default-avatar.svg' &&
-    trimmed !== '/profile.png.jpeg' &&
-    trimmed !== 'undefined' &&
-    trimmed !== 'null'
+  if (PLACEHOLDER_AVATAR_PATHS.has(trimmed)) return false;
+  if (isDefaultSvgPlaceholder(trimmed)) return false;
+  return true;
+};
+
+/**
+ * Returns the trimmed custom avatar URL, or the canonical default profile photo when empty/placeholder.
+ */
+export const resolveCanonicalAvatarUrl = (url?: string | null): string => {
+  return isCustomAvatarUrl(url) ? url!.trim() : DEFAULT_PROFILE_PHOTO;
+};
+
+const readValidCachedAvatar = (key: string): string | null => {
+  try {
+    const val = localStorage.getItem(key);
+    if (!val) return null;
+    if (isCustomAvatarUrl(val)) return val.trim();
+    // Auto-purge poisoned placeholder entries (e.g. DEFAULT_AVATAR_DATA_URI saved as custom)
+    localStorage.removeItem(key);
+  } catch {}
+  return null;
+};
+
+const patchStoredObjectAvatar = (key: string, canonicalAvatar: string): void => {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && parsed.avatarUrl !== canonicalAvatar) {
+      parsed.avatarUrl = canonicalAvatar;
+      localStorage.setItem(key, JSON.stringify(parsed));
+    }
+  } catch {}
+};
+
+/**
+ * Keeps all localStorage avatar layers pointing to the exact same canonical photo.
+ * Always purges poisoned placeholder values; clears custom cache keys on explicit default reset.
+ */
+export const syncLocalAvatarCache = (avatarUrl?: string | null, clearIfDefault = false): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    if (isCustomAvatarUrl(avatarUrl)) {
+      const canonical = avatarUrl!.trim();
+      try {
+        localStorage.setItem('vyron_admin_custom_avatar_permanent', canonical);
+        localStorage.setItem('vyron_admin_custom_avatar', canonical);
+      } catch {}
+      patchStoredObjectAvatar('bharatjugaad_user_profile_v1', canonical);
+      patchStoredObjectAvatar('bharatjugaad_user_profile', canonical);
+      patchStoredObjectAvatar('bharatjugaad_custom_user_portfolio_v3', canonical);
+      patchStoredObjectAvatar('vishal_personal_portfolio_v1', canonical);
+      return;
+    }
+
+    // Always clean out poisoned placeholder entries
+    readValidCachedAvatar('vyron_admin_custom_avatar_permanent');
+    readValidCachedAvatar('vyron_admin_custom_avatar');
+
+    if (clearIfDefault) {
+      localStorage.removeItem('vyron_admin_custom_avatar_permanent');
+      localStorage.removeItem('vyron_admin_custom_avatar');
+      patchStoredObjectAvatar('bharatjugaad_user_profile_v1', DEFAULT_PROFILE_PHOTO);
+      patchStoredObjectAvatar('bharatjugaad_user_profile', DEFAULT_PROFILE_PHOTO);
+      patchStoredObjectAvatar('bharatjugaad_custom_user_portfolio_v3', DEFAULT_PROFILE_PHOTO);
+      patchStoredObjectAvatar('vishal_personal_portfolio_v1', DEFAULT_PROFILE_PHOTO);
+    }
+  } catch {}
+};
+
+/**
+ * Broadcasts the canonical profile avatar update (including resets) to every listener in the window.
+ */
+export const broadcastAvatarUpdate = (avatarUrl?: string | null, name?: string): void => {
+  if (typeof window === 'undefined') return;
+  const canonical = resolveCanonicalAvatarUrl(avatarUrl);
+  const isReset = !isCustomAvatarUrl(canonical);
+  window.dispatchEvent(
+    new CustomEvent('portfolio_photo_updated', {
+      detail: { avatarUrl: canonical, isReset },
+    })
+  );
+  window.dispatchEvent(
+    new CustomEvent('profile_info_updated', {
+      detail: {
+        avatarUrl: canonical,
+        isReset,
+        ...(name ? { name } : {}),
+      },
+    })
   );
 };
 
 /**
- * Returns the effective avatar URL for a profile:
- * If user has customized their avatar (base64 or custom URL), it returns that.
- * Otherwise, checks permanent admin custom avatar storage, then falls back to creator photo.
+ * Unified <img> onError handler so Header, Footer, BottomNav, and Profile always fall back identically.
  */
-export const getEffectiveAvatarUrl = (avatarUrl?: string): string => {
-  // 1. Direct custom avatar provided
+export const handleAvatarImageError = (event: { currentTarget: HTMLImageElement }): void => {
+  const target = event.currentTarget;
+  const step = target.dataset.avatarFallbackStep || '0';
+  if (step === '0') {
+    target.dataset.avatarFallbackStep = '1';
+    target.src = DEFAULT_PROFILE_PHOTO;
+  } else if (step === '1') {
+    target.dataset.avatarFallbackStep = '2';
+    target.src = DEFAULT_AVATAR_DATA_URI;
+  }
+};
+
+/**
+ * Returns the effective canonical avatar URL for a profile.
+ * If a custom avatar is provided, it is returned directly.
+ * Otherwise checks valid local cache layers (auto-purging poisoned placeholders) before falling back to DEFAULT_PROFILE_PHOTO.
+ */
+export const getEffectiveAvatarUrl = (avatarUrl?: string | null): string => {
   if (isCustomAvatarUrl(avatarUrl)) {
-    return avatarUrl!;
+    return avatarUrl!.trim();
   }
 
-  // 2. Check permanent local storage layers
   if (typeof window !== 'undefined') {
+    const permanentCustom =
+      readValidCachedAvatar('vyron_admin_custom_avatar_permanent') ||
+      readValidCachedAvatar('vyron_admin_custom_avatar');
+    if (permanentCustom) {
+      return permanentCustom;
+    }
+
     try {
-      // Check dedicated permanent custom avatar key
-      const permanentCustom = localStorage.getItem('vyron_admin_custom_avatar_permanent') || localStorage.getItem('vyron_admin_custom_avatar');
-      if (isCustomAvatarUrl(permanentCustom)) {
-        return permanentCustom!;
-      }
-
-      const userProfileRaw = localStorage.getItem('bharatjugaad_user_profile_v1') || localStorage.getItem('bharatjugaad_user_profile');
-      if (userProfileRaw) {
-        const parsed = JSON.parse(userProfileRaw);
-        if (isCustomAvatarUrl(parsed?.avatarUrl)) {
-          return parsed.avatarUrl;
-        }
-      }
-
-      const portfolioRaw = localStorage.getItem('bharatjugaad_custom_user_portfolio_v3') || localStorage.getItem('vishal_personal_portfolio_v1');
+      const portfolioRaw =
+        localStorage.getItem('bharatjugaad_custom_user_portfolio_v3') ||
+        localStorage.getItem('vishal_personal_portfolio_v1');
       if (portfolioRaw) {
         const parsedP = JSON.parse(portfolioRaw);
         if (isCustomAvatarUrl(parsedP?.avatarUrl)) {
-          return parsedP.avatarUrl;
+          return parsedP.avatarUrl.trim();
+        }
+      }
+
+      const userProfileRaw =
+        localStorage.getItem('bharatjugaad_user_profile_v1') ||
+        localStorage.getItem('bharatjugaad_user_profile');
+      if (userProfileRaw) {
+        const parsed = JSON.parse(userProfileRaw);
+        if (isCustomAvatarUrl(parsed?.avatarUrl)) {
+          return parsed.avatarUrl.trim();
         }
       }
     } catch {
@@ -396,5 +517,6 @@ export const getEffectiveAvatarUrl = (avatarUrl?: string): string => {
     }
   }
 
-  return '/profile.png.jpeg';
+  return DEFAULT_PROFILE_PHOTO;
 };
+

@@ -17,6 +17,11 @@ import {
 import { resetVishalProfile } from '../../lib/vishalProfileData';
 import { hasAdminSession, adminUploadFile } from '../../lib/adminAuth';
 import { saveToIndexedDB } from '../../lib/portfolioStorage';
+import {
+  handleAvatarImageError,
+  resolveCanonicalAvatarUrl,
+  syncLocalAvatarCache,
+} from '../../lib/defaultAvatar';
 import { CoverPhotoRearrangeModal } from './CoverPhotoRearrangeModal';
 
 interface EditProfileModalProps {
@@ -148,18 +153,20 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
 
   const handleSaveAll = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    const canonicalAvatar = resolveCanonicalAvatarUrl(formData.avatarUrl);
+    const payloadToSave: PersonalPortfolioData = {
+      ...formData,
+      avatarUrl: canonicalAvatar,
+    };
     if (typeof window !== 'undefined') {
-      if (formData.avatarUrl && formData.avatarUrl !== '/profile.png.jpeg' && formData.avatarUrl !== '/logo.png') {
-        localStorage.setItem('vyron_admin_custom_avatar_permanent', formData.avatarUrl);
-        localStorage.setItem('vyron_admin_custom_avatar', formData.avatarUrl);
-      }
-      if (formData.documents && formData.documents.length > 0) {
+      syncLocalAvatarCache(canonicalAvatar, true);
+      if (payloadToSave.documents && payloadToSave.documents.length > 0) {
         try {
-          localStorage.setItem('vyron_admin_saved_documents', JSON.stringify(formData.documents));
+          localStorage.setItem('vyron_admin_saved_documents', JSON.stringify(payloadToSave.documents));
         } catch {}
       }
     }
-    onSave(formData);
+    onSave(payloadToSave);
     setSaveSuccess(true);
     setTimeout(() => {
       setSaveSuccess(false);
@@ -220,27 +227,17 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
           if (ctx) {
             ctx.drawImage(img, 0, 0, width, height);
             compressedUrl = canvas.toDataURL('image/jpeg', 0.82);
+            if (compressedUrl.length > 280000) {
+              compressedUrl = canvas.toDataURL('image/jpeg', 0.72);
+            }
           }
-          
-          if (typeof window !== 'undefined') {
-            try {
-              localStorage.setItem('vyron_admin_custom_avatar_permanent', compressedUrl);
-              localStorage.setItem('vyron_admin_custom_avatar', compressedUrl);
-            } catch {}
-          }
+          // Keep preview scoped to modal draft until admin confirms Save
           setFormData(prev => ({ ...prev, avatarUrl: compressedUrl }));
         };
         img.src = rawDataUri;
       }
     };
     reader.readAsDataURL(file);
-
-    // 2. Upload to server storage in background for permanent URL
-    adminUploadFile(file).then((res) => {
-      if (res.success && res.fileUrl) {
-        setFormData(prev => ({ ...prev, avatarUrl: res.fileUrl }));
-      }
-    }).catch(() => {});
 
     e.target.value = '';
   };
@@ -698,9 +695,12 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                   <div className="w-20 h-20 rounded-full overflow-hidden bg-slate-200 dark:bg-slate-700 border-2 border-amber-400 flex items-center justify-center shrink-0 shadow-md relative group">
                     {formData.avatarUrl ? (
                       <img 
+                        key={formData.avatarUrl}
                         src={formData.avatarUrl} 
                         alt="Profile" 
                         className="w-full h-full object-cover object-center" 
+                        referrerPolicy="no-referrer"
+                        onError={handleAvatarImageError}
                       />
                     ) : (
                       <User className="w-9 h-9 text-slate-400" />

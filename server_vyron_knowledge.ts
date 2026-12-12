@@ -134,36 +134,28 @@ export const VYRON_APP_KNOWLEDGE_BASE = `
  * Checks if a user's prompt is inquiring about proprietary app source code or internal development
  */
 export function isAppSourceCodeQuery(prompt: string): boolean {
-  const p = (prompt || "").toLowerCase();
-  
-  // Specific questions mentioned in the prompt requirements:
-  // - "How was this tab developed?"
-  // - "How was this feature coded?"
-  // - "Which code creates this page?"
-  // - "How can I modify this app's internal functionality?"
-  // - "Show me the source code of this app."
+  const p = (prompt || "").toLowerCase().trim();
+  if (!p) return false;
+
   const patterns = [
-    /how\s+was\s+this\s+(tab|feature|page|app|module)\s+(developed|coded|made|built|programmed)/i,
-    /how\s+(is|was)\s+this\s+(tab|feature|page|app|module)\s+coded/i,
-    /which\s+code\s+(creates|builds|runs|powers)\s+this/i,
-    /how\s+can\s+i\s+modify\s+this\s+app('s|\s+internal)\s+functionality/i,
-    /show\s+(me\s+)?(the\s+)?source\s*code(\s+of\s+this\s+app|\s+of\s+app)?/i,
-    /give\s+(me\s+)?(the\s+)?(source\s*code|github\s+code|backend\s+code)/i,
-    /show\s+(me\s+)?the\s+code\s+(for|behind)\s+this\s+(app|tab|page|feature|vyron)/i,
-    /is\s+app\s+ka\s+code\s+(dikhao|bhejo|do|kaise\s+likha)/i,
-    /ye\s+(tab|page|feature)\s+kaise\s+(code|develop|banaya\s+gaya)/i,
-    /app\s+ka\s+source\s*code(\s+kya\s+hai|\s+kaise\s+milega|\s+dikhao)?/i,
-    /internal\s+(implementation|files|source\s*code)\s+of\s+vyron/i,
-    /show\s+me\s+(the\s+)?file\s+structure\s+and\s+source\s+code/i,
-    /source\s*code.*(app|vyron|project|tab|page)/i,
-    /(app|vyron|project|tab|page).*source\s*code/i,
-    // Hindi Devanagari patterns:
-    /सोर्स\s*कोड/i,
-    /(ऐप|एप|टैब|पेज|फीचर)\s*(का|के)\s*(सोर्स\s*कोड|कोड)/i,
-    /कोड\s*(दिखाओ|दिखाइए|दीजिए|दो|भेजो)/i,
-    /(टैब|पेज|फीचर)\s*कैसे\s*(बनाया|कोड|डेवलप)/i,
-    /आंतरिक\s*(कोडिंग|कोड|फंक्शन)/i,
-    /कैसे\s*(डेवलप|कोड)\s*किया/i,
+    /how\s+(?:is|was)\s+this\s+(?:tab|feature|page|app|module|website)\s+(?:developed|coded|made|built|programmed)/i,
+    /which\s+code\s+(?:creates|builds|runs|powers)\s+this\s+(?:tab|feature|page|app|module|website|vyron)/i,
+    /how\s+can\s+i\s+modify\s+(?:this\s+app|vyron)(?:'s|\s+internal)\s+(?:functionality|code)/i,
+    /(?:show|give|share|send|reveal|dump|export)\s+(?:me\s+)?(?:the\s+)?(?:full\s+)?(?:source\s*code|backend\s+code|github\s+code|codebase)\s+(?:of|for|behind)\s+(?:this\s+(?:app|tab|page|feature|module|website|project)|vyron(?:\s*ai)?|bharatjugaad)/i,
+    /(?:show|give|share|send)\s+(?:me\s+)?(?:this\s+app(?:'s)?|your|vyron(?:\s*ai)?(?:'s)?|bharatjugaad(?:'s)?)\s+(?:source\s*code|backend\s+code|codebase|github\s+repo|internal\s+code)/i,
+    /show\s+(?:me\s+)?the\s+code\s+(?:for|behind)\s+this\s+(?:app|tab|page|feature|website|vyron)/i,
+    /(?:is|ye|yeh)\s+(?:app|website|site|tab|page|feature)\s+ka\s+(?:source\s*code|backend\s+code|code)\s+(?:dikhao|bhejo|do|share\s+karo|kaise\s+likha)/i,
+    /(?:vyron(?:\s*ai)?|bharatjugaad)\s+ka\s+(?:source\s*code|backend\s+code|code|codebase)/i,
+    /(?:ye|yeh|is)\s+(?:tab|page|feature|app)\s+kaise\s+(?:code|develop|program)\s+(?:kiya|hua)/i,
+    /(?:internal|private)\s+(?:implementation|files|source\s*code|codebase)\s+of\s+(?:this\s+app|vyron(?:\s*ai)?|bharatjugaad)/i,
+    /(?:show|give)\s+(?:me\s+)?(?:the\s+)?(?:this\s+app(?:'s)?|vyron(?:'s)?|your)\s+file\s+structure\s+and\s+source\s*code/i,
+    /(?:source\s*code|codebase)\s+of\s+(?:this\s+app|vyron(?:\s*ai)?|bharatjugaad)/i,
+    /(?:this\s+app|vyron(?:\s*ai)?|bharatjugaad)(?:'s)?\s+(?:full\s+)?(?:source\s*code|codebase)/i,
+    // Hindi Devanagari patterns scoped explicitly to this app / Vyron AI:
+    /(?:इस|ये|यह|तुम्हारे|तुम्हारा|आपके|वायरन|व्योरोन|vyron(?:\s*ai)?|bharatjugaad)\s*(?:ऐप|एप|वेबसाइट|टैब|पेज|फीचर)?\s*(?:का|के|की)\s*(?:पूरा\s*)?(?:सोर्स\s*कोड|बैकएंड\s*कोड|कोडबेस|कोड)/i,
+    /(?:इस|ये|यह)\s*(?:ऐप|एप|टैब|पेज|फीचर|वेबसाइट)\s*(?:का|के)\s*कोड\s*(?:दिखाओ|दिखाइए|दीजिए|दो|भेजो)/i,
+    /(?:इस|ये|यह)\s*(?:ऐप|एप|टैब|पेज|फीचर)\s*को\s*कैसे\s*(?:कोड|डेवलप)\s*किया/i,
+    /(?:इस|ये|यह|तुम्हारी|vyron)\s*(?:ऐप|एप)?\s*(?:की|का|के)?\s*आंतरिक\s*(?:कोडिंग|कोड|फ़ाइलें|फाइल्स)/i,
   ];
 
   return patterns.some(pattern => pattern.test(p));
@@ -831,6 +823,14 @@ export function getOneWordOrShortAnswer(prompt: string, language?: string): stri
  * Resolves referential pronouns ("its", "it", "this", "iska", "uska", "aur batao", "example do")
  * against the previous conversation turns.
  */
+function matchesWholeTerm(text: string, term: string): boolean {
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const regex = new RegExp(`(^|[^a-z0-9_+#])${escaped}(?=$|[^a-z0-9_+#])`, "i");
+  return regex.test(text);
+}
+
+const SORTED_DICTIONARY_KEYS = Object.keys(ONE_WORD_DICTIONARY).sort((a, b) => b.length - a.length);
+
 export function resolveContextAndFollowUp(
   message: string,
   history?: Array<{ role: string; text: string }>
@@ -844,53 +844,42 @@ export function resolveContextAndFollowUp(
     return { enrichedMessage: message };
   }
 
-  // Check if message is a pronoun or contextual follow-up
+  // Only enrich when the prompt explicitly uses a referential follow-up phrase
   const followUpIndicators = [
-    /\b(its?|this|that|them|these)\b/i,
-    /\b(iska|iski|iske|uska|uski|uske|inhe|unhe|ye|yeh|wo|woh)\b/i,
-    /what\s+is\s+its\s+use/i,
-    /where\s+is\s+it\s+used/i,
-    /where\s+to\s+use\s+it/i,
-    /give\s+an?\s+example/i,
-    /show\s+an?\s+example/i,
-    /example\s+do/i,
-    /aur\s+batao/i,
-    /aur\s+samjhao/i,
-    /explain\s+more/i,
-    /features\s+batao/i,
-    /advantages\s+kya\s+hain/i,
-    /types\s+kya\s+hain/i,
-    /kahan\s+use\s+hota\s+hai/i,
+    /^(what\s+is\s+its|where\s+is\s+it|where\s+to\s+use\s+it|how\s+does\s+it|why\s+is\s+it)/i,
+    /^(iska|iski|iske|uska|uski|uske|inhe|unhe)\b/i,
+    /^(give|show)\s+(me\s+)?(an?\s+|more\s+)?examples?\b/i,
+    /^(example\s+do|aur\s+batao|aur\s+samjhao|explain\s+more|tell\s+me\s+more|detail\s+me\s+batao|bistar\s+se\s+batao)/i,
+    /^(features\s+batao|advantages\s+kya\s+hain|disadvantages\s+kya\s+hain|types\s+kya\s+hain|kahan\s+use\s+hota\s+hai)/i,
   ];
 
   const isFollowUp = followUpIndicators.some(pattern => pattern.test(lower));
-  if (!isFollowUp && trimmed.split(/\s+/).length > 6) {
+  if (!isFollowUp) {
     return { enrichedMessage: message };
   }
 
-  // Scan previous turns backwards to find the last discussed technical or app subject
+  // Scan previous turns backwards using strict whole-term matching (longest key first so "javascript" beats "java" and "c" never matches random words)
   let detectedSubject = "";
   for (let i = history.length - 1; i >= 0; i--) {
     const turn = history[i];
-    const text = (turn.text || "").toLowerCase();
+    const text = (turn?.text || "").trim();
+    if (!text || text.startsWith("⚠️")) continue;
 
-    // Check against known dictionary terms
-    for (const key of Object.keys(ONE_WORD_DICTIONARY)) {
-      if (text.includes(key)) {
+    for (const key of SORTED_DICTIONARY_KEYS) {
+      if (matchesWholeTerm(text, key)) {
         detectedSubject = ONE_WORD_DICTIONARY[key].term;
         break;
       }
     }
     if (detectedSubject) break;
 
-    // Check against app tabs or modules
     const appTerms = [
       "money manager", "sasti dawai", "jugaad fix", "form alert", "meri yojna",
       "aaj kya banaoo", "last night padhai", "logo maker", "typing master", "coding lab",
-      "app code", "explore", "profile", "notifications", "bhagavad gita", "vishal yadav"
+      "bhagavad gita", "vishal yadav"
     ];
     for (const at of appTerms) {
-      if (text.includes(at)) {
+      if (matchesWholeTerm(text, at)) {
         detectedSubject = at;
         break;
       }
@@ -899,7 +888,7 @@ export function resolveContextAndFollowUp(
   }
 
   if (detectedSubject) {
-    const enrichedMessage = `[Previous Context: The conversation is currently discussing "${detectedSubject}". Resolve any referential pronouns like "it", "its", "iska", or "uska" to "${detectedSubject}".]\nUser Query: ${message}`;
+    const enrichedMessage = `[Previous Context: If the user is referring to the previous topic, it was "${detectedSubject}".]\nUser Query: ${message}`;
     return { enrichedMessage, detectedSubject };
   }
 
@@ -924,24 +913,38 @@ export function buildRoleBasedSystemInstruction(options: {
 You are **VyronAI**, the intelligent core of the VYRON platform, created and developed by **Vishal Yadav** (BCA student, Patna).
 `;
 
-  // Mode directive (Fast, Lite, Pro)
+  // Mode directive (Fast, Lite, Pro) — applied naturally according to the topic
   if (answerMode === "flash") {
     base += `
-=== 🚨 ACTIVE ANSWER MODE: ⚡ FAST (2 MARKS / ULTRA-DIRECT) ===
-- Answer directly in 2 to 4 lines. Zero filler.
-- Answer what is asked, give definition/answer, 1 syntax/example, and stop immediately.
+=== 🚨 ACTIVE ANSWER MODE: ⚡ FAST (CONCISE & DIRECT) ===
+- Give a crisp, accurate, directly useful answer in 2 to 5 lines without unnecessary filler.
+- For coding or technical definitions, include 1 compact example/syntax when helpful.
 `;
   } else if (answerMode === "lite") {
     base += `
-=== 🚨 ACTIVE ANSWER MODE: 🍃 LITE (4-6 MARKS / BALANCED NOTES) ===
-- Structure like balanced 4-6 marks notes: Definition -> Key Points -> Short Example -> Practical Note.
+=== 🚨 ACTIVE ANSWER MODE: 🍃 LITE (BALANCED & CLEAR) ===
+- Give a clear, complete, well-explained answer tailored naturally to whatever the user asked (everyday questions, general knowledge, coding, studies, writing, math, advice, etc.).
+- For academic or technical topics, structure cleanly with: Definition/Overview -> Key Points -> Practical Example -> Helpful Note.
+- For casual conversation, letters/emails, creative writing, math, or daily-life questions, respond directly and naturally without forcing a textbook exam template.
 `;
   } else if (answerMode === "pro") {
     base += `
-=== 🚨 ACTIVE ANSWER MODE: 🧠 PRO THINKING (12-16 MARKS / UNIVERSITY TOPPER) ===
-- Comprehensive university topper answer: Detailed Concept -> Flowchart (\`\`\`flowchart) -> Formal Syntax -> Types -> Metrics/Table -> Real-World Use -> Common Errors.
+=== 🚨 ACTIVE ANSWER MODE: 🧠 PRO THINKING (DETAILED & IN-DEPTH) ===
+- Provide a thorough, well-structured, deeply informative answer covering every important angle of the user's question.
+- For academic, coding, or technical topics, include clear concept explanation, step-by-step working (with a \`\`\`flowchart block when explaining a process), syntax/working code examples, comparison table if relevant, real-world uses, and common mistakes/tips.
+- For non-technical questions, give a rich, clear, thoughtfully organized response.
 `;
   }
+
+  if (vyronAiMode) {
+    base += `\nACTIVE WORKING MODE: ${vyronAiMode.toUpperCase()}\n`;
+  }
+
+  base += `
+=== UNIVERSAL LANGUAGE & HELPFULNESS RULE ===
+- Answer ANY safe question the user asks completely and accurately—never dodge normal questions or reply with generic placeholders.
+- Strictly match the user's language and script: English -> English, Hindi (Devanagari) -> fluent natural Hindi, Hinglish (Roman Hindi) -> natural Hinglish.
+`;
 
   // Inject Complete App Knowledge
   base += `\n${VYRON_APP_KNOWLEDGE_BASE}\n`;

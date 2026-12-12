@@ -40,7 +40,7 @@ export const AmbientGlowBackground: React.FC<AmbientGlowBackgroundProps> = React
 
       {/* 2. Top-Right Ambient Electric Blue Glow */}
       <div 
-        className="absolute -top-24 -right-24 w-[380px] sm:w-[500px] h-[380px] sm:h-[500px] rounded-full pointer-events-none opacity-40 sm:opacity-50"
+        className="absolute -top-24 -right-24 w-[380px] sm:w-[500px] h-[380px] sm:h-[500px] rounded-full pointer-events-none opacity-20 sm:opacity-50"
         style={{
           background: 'radial-gradient(circle, rgba(37, 99, 235, 0.28) 0%, rgba(59, 130, 246, 0.12) 40%, transparent 70%)',
         }}
@@ -48,7 +48,7 @@ export const AmbientGlowBackground: React.FC<AmbientGlowBackgroundProps> = React
 
       {/* 3. Top-Left Subtle Cosmic Violet Glow */}
       <div 
-        className="absolute top-1/4 -left-28 w-[320px] sm:w-[440px] h-[320px] sm:h-[440px] rounded-full pointer-events-none opacity-30 sm:opacity-40"
+        className="absolute top-1/4 -left-28 w-[320px] sm:w-[440px] h-[320px] sm:h-[440px] rounded-full pointer-events-none opacity-15 sm:opacity-40"
         style={{
           background: 'radial-gradient(circle, rgba(147, 51, 234, 0.22) 0%, rgba(126, 34, 206, 0.08) 45%, transparent 70%)',
         }}
@@ -56,7 +56,7 @@ export const AmbientGlowBackground: React.FC<AmbientGlowBackgroundProps> = React
 
       {/* 4. Bottom-Center Deep Indigo / Cyan Ambient Light */}
       <div 
-        className="absolute -bottom-28 left-1/2 -translate-x-1/2 w-[450px] sm:w-[650px] h-[320px] sm:h-[420px] rounded-full pointer-events-none opacity-35 sm:opacity-45"
+        className="absolute -bottom-28 left-1/2 -translate-x-1/2 w-[450px] sm:w-[650px] h-[320px] sm:h-[420px] rounded-full pointer-events-none opacity-20 sm:opacity-45"
         style={{
           background: 'radial-gradient(ellipse, rgba(30, 58, 138, 0.25) 0%, rgba(15, 23, 42, 0.15) 50%, transparent 75%)',
         }}

@@ -1,6 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import { Logo } from './Logo';
-import { getEffectiveAvatarUrl } from '../lib/defaultAvatar';
 
 interface FooterProps {
   language?: string;
@@ -8,26 +7,6 @@ interface FooterProps {
 }
 
 export const Footer: React.FC<FooterProps> = ({ avatarUrl }) => {
-  const [currentAvatar, setCurrentAvatar] = useState<string>(() => avatarUrl || getEffectiveAvatarUrl());
-
-  useEffect(() => {
-    if (avatarUrl) {
-      setCurrentAvatar(avatarUrl);
-    }
-  }, [avatarUrl]);
-
-  useEffect(() => {
-    const handleAvatarUpdate = (e: Event) => {
-      const customEvent = e as CustomEvent<{ avatarUrl?: string }>;
-      if (customEvent.detail?.avatarUrl) {
-        setCurrentAvatar(customEvent.detail.avatarUrl);
-      }
-    };
-    window.addEventListener('portfolio_photo_updated', handleAvatarUpdate);
-    return () => window.removeEventListener('portfolio_photo_updated', handleAvatarUpdate);
-  }, []);
-
-  const effectiveAvatar = getEffectiveAvatarUrl(currentAvatar);
   const username = 'mr_vishal372';
 
   const socialLinks = [
@@ -132,25 +111,12 @@ export const Footer: React.FC<FooterProps> = ({ avatarUrl }) => {
     }
   ];
 
-  const handleSocialClick = (item: typeof socialLinks[0], e: React.MouseEvent) => {
-    e.preventDefault();
-    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-    if (isMobile && item.appUrl) {
-      window.location.href = item.appUrl;
-      setTimeout(() => {
-        window.open(item.url, '_blank', 'noopener,noreferrer');
-      }, 500);
-    } else {
-      window.open(item.url, '_blank', 'noopener,noreferrer');
-    }
-  };
-
   return (
-    <footer className="mt-12 w-full backdrop-blur-xl bg-slate-50/95 text-slate-700 border-t border-slate-200 dark:bg-slate-900/95 dark:text-slate-300 dark:border-slate-800 pt-8 pb-32 sm:pb-36 px-4 sm:px-6 lg:px-10 relative z-20">
-      <div className="w-full space-y-6">
+    <footer className="mt-12 w-full sm:backdrop-blur-xl bg-slate-50/95 text-slate-700 border-t border-slate-200 dark:bg-slate-900/95 dark:text-slate-300 dark:border-slate-800 pt-8 pb-[calc(8rem+env(safe-area-inset-bottom,0px))] sm:pb-36 px-4 sm:px-6 lg:px-10 relative z-20">
+      <div className="w-full max-w-[1600px] 2xl:max-w-[1680px] mx-auto space-y-6">
         <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-5 pb-6 border-b border-slate-200 dark:border-slate-800">
           <div>
-            <Logo size="md" showTagline={true} className="text-slate-900 dark:text-white" lightText={false} avatarUrl={effectiveAvatar} />
+            <Logo size="md" showTagline={true} className="text-slate-900 dark:text-white" lightText={false} avatarUrl={avatarUrl} />
             <p className="mt-2 text-xs sm:text-sm text-slate-700 dark:text-slate-300 max-w-md">
               Vishal Portfolio is your leading AI Super App, empowering households, students, and professionals with practical tools, smart budgeting, generic medicine savings, BCA notes & logo design, and government scheme guidance.
             </p>
@@ -225,15 +191,17 @@ export const Footer: React.FC<FooterProps> = ({ avatarUrl }) => {
 
           <div className="flex flex-wrap items-center justify-start gap-2 sm:gap-2.5 w-full">
             {socialLinks.map((item) => (
-              <button
+              <a
                 key={item.name}
-                onClick={(e) => handleSocialClick(item, e)}
-                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center transition-all duration-200 hover:scale-110 active:scale-95 cursor-pointer shrink-0 ${item.tileClass}`}
+                href={item.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center transition-transform duration-200 hover:scale-110 active:scale-95 cursor-pointer shrink-0 ${item.tileClass}`}
                 title={`Open ${item.name} (@mr_vishal372)`}
-                aria-label={`Open ${item.name} app`}
+                aria-label={`Open ${item.name}`}
               >
                 {item.icon}
-              </button>
+              </a>
             ))}
           </div>
         </div>

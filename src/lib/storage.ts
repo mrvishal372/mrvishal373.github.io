@@ -1,5 +1,11 @@
 import { UserProfile, MoneyRecord, MedicineReminder, RecipeItem, JugaadItem, SchemeItem, HistoryItem, NotificationItem } from '../types';
-import { DEFAULT_AVATAR_DATA_URI } from './defaultAvatar';
+import {
+  DEFAULT_PROFILE_PHOTO,
+  getEffectiveAvatarUrl,
+  isCustomAvatarUrl,
+  resolveCanonicalAvatarUrl,
+  syncLocalAvatarCache,
+} from './defaultAvatar';
 import { hasAdminSession } from './adminAuth';
 
 const STORAGE_KEY = 'bharatjugaad_user_profile_v1';
@@ -12,7 +18,7 @@ export const INITIAL_USER_PROFILE: UserProfile = {
   state: 'Madhya Pradesh',
   district: 'Indore',
   aboutMe: 'Passionate about AI solutions for everyday Indian challenges and local empowerment.',
-  avatarUrl: DEFAULT_AVATAR_DATA_URI,
+  avatarUrl: DEFAULT_PROFILE_PHOTO,
   occupation: 'Student / Freelancer',
   incomeCategory: '1L - 3L / Year',
   age: 23,
@@ -149,68 +155,45 @@ export function loadProfile(): UserProfile {
   try {
     const isAdmin = hasAdminSession();
     const raw = localStorage.getItem(STORAGE_KEY);
-    const permanentCustomAvatar = localStorage.getItem('vyron_admin_custom_avatar_permanent') || localStorage.getItem('vyron_admin_custom_avatar');
-    
+    const parsedRaw = raw ? JSON.parse(raw) : null;
+    const rawAvatar = parsedRaw?.avatarUrl;
+    const rawPermanent =
+      localStorage.getItem('vyron_admin_custom_avatar_permanent') ||
+      localStorage.getItem('vyron_admin_custom_avatar');
+    const canonicalAvatar = isCustomAvatarUrl(rawPermanent)
+      ? rawPermanent!.trim()
+      : getEffectiveAvatarUrl(isCustomAvatarUrl(rawAvatar) ? rawAvatar : undefined);
+
     // 1. If admin is active, admin ALWAYS opens in dark mode
     if (isAdmin) {
-      if (!raw) {
-        return { 
-          ...INITIAL_USER_PROFILE, 
-          theme: 'dark',
-          avatarUrl: permanentCustomAvatar || INITIAL_USER_PROFILE.avatarUrl 
-        };
-      }
-      const loaded = { ...INITIAL_USER_PROFILE, ...JSON.parse(raw), theme: 'dark' };
-      if (permanentCustomAvatar) {
-        loaded.avatarUrl = permanentCustomAvatar;
-      } else if (!loaded.avatarUrl || loaded.avatarUrl === '/logo.png') {
-        loaded.avatarUrl = DEFAULT_AVATAR_DATA_URI;
-      }
+      const loaded = parsedRaw
+        ? { ...INITIAL_USER_PROFILE, ...parsedRaw, theme: 'dark' as const }
+        : { ...INITIAL_USER_PROFILE, theme: 'dark' as const };
+      loaded.avatarUrl = canonicalAvatar;
       return loaded;
     }
 
     // 2. Public / first-time user:
-    // "koi bhi pahila baar app open kare to use home page open ho or white mode background rahe"
     const hasVisited = localStorage.getItem('bharatjugaad_has_visited_v1');
     const savedVisitorTheme = localStorage.getItem('vyron_visitor_theme');
-    
-    // First time visitor or returning visitor without explicit dark toggle -> WHITE MODE ('light')
     const visitorTheme: 'light' | 'dark' = savedVisitorTheme === 'dark' ? 'dark' : 'light';
 
-    if (!hasVisited || !raw) {
+    if (!hasVisited || !parsedRaw) {
       try {
         localStorage.setItem('bharatjugaad_has_visited_v1', 'true');
       } catch {}
-      const loaded = raw 
-        ? { ...INITIAL_USER_PROFILE, ...JSON.parse(raw), theme: 'light' } 
-        : { ...INITIAL_USER_PROFILE, theme: 'light' };
-      if (permanentCustomAvatar) {
-        loaded.avatarUrl = permanentCustomAvatar;
-      } else if (!loaded.avatarUrl || loaded.avatarUrl === '/logo.png') {
-        loaded.avatarUrl = DEFAULT_AVATAR_DATA_URI;
-      }
+      const loaded = parsedRaw
+        ? { ...INITIAL_USER_PROFILE, ...parsedRaw, theme: 'light' as const }
+        : { ...INITIAL_USER_PROFILE, theme: 'light' as const };
+      loaded.avatarUrl = canonicalAvatar;
       return loaded;
     }
 
-    const loaded = { ...INITIAL_USER_PROFILE, ...JSON.parse(raw), theme: visitorTheme };
+    const loaded: UserProfile = { ...INITIAL_USER_PROFILE, ...parsedRaw, theme: visitorTheme };
     if (loaded.reducedMotion === undefined || loaded.reducedMotion === true) {
       loaded.reducedMotion = false;
     }
-    if (permanentCustomAvatar) {
-      loaded.avatarUrl = permanentCustomAvatar;
-    } else if (!loaded.avatarUrl || loaded.avatarUrl === '/logo.png') {
-      // Check if custom portfolio has an avatarUrl
-      try {
-        const pRaw = localStorage.getItem('bharatjugaad_custom_user_portfolio_v3') || localStorage.getItem('vishal_personal_portfolio_v1');
-        if (pRaw) {
-          const parsedP = JSON.parse(pRaw);
-          if (parsedP.avatarUrl) loaded.avatarUrl = parsedP.avatarUrl;
-        }
-      } catch {}
-      if (!loaded.avatarUrl) {
-        loaded.avatarUrl = DEFAULT_AVATAR_DATA_URI;
-      }
-    }
+    loaded.avatarUrl = canonicalAvatar;
     if (loaded.expenses && loaded.expenses.some(e => ['ex1', 'ex2', 'ex3', 'ex4'].includes(e.id))) {
       loaded.expenses = loaded.expenses.filter(e => !['ex1', 'ex2', 'ex3', 'ex4'].includes(e.id));
       saveProfile(loaded);
@@ -218,26 +201,38 @@ export function loadProfile(): UserProfile {
     return loaded;
   } catch (err) {
     console.error('Failed to load profile from localStorage:', err);
-    return { ...INITIAL_USER_PROFILE, theme: hasAdminSession() ? 'dark' : 'light' };
+    return {
+      ...INITIAL_USER_PROFILE,
+      theme: hasAdminSession() ? 'dark' : 'light',
+      avatarUrl: getEffectiveAvatarUrl(),
+    };
   }
 }
 
-export function saveProfile(profile: UserProfile): void {
+export function saveProfile(
+  profile: UserProfile,
+  options?: { explicitAvatarChange?: boolean }
+): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(profile));
-    
+    const normalizedAvatar = options?.explicitAvatarChange
+      ? resolveCanonicalAvatarUrl(profile.avatarUrl)
+      : (isCustomAvatarUrl(profile.avatarUrl)
+          ? profile.avatarUrl.trim()
+          : getEffectiveAvatarUrl());
+
+    const toStore: UserProfile = {
+      ...profile,
+      avatarUrl: normalizedAvatar,
+    };
+
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(toStore));
+
     // Store theme preference
-    if (profile.theme) {
-      localStorage.setItem('vyron_visitor_theme', profile.theme);
+    if (toStore.theme) {
+      localStorage.setItem('vyron_visitor_theme', toStore.theme);
     }
 
-    // If a custom uploaded avatar exists, back it up to permanent storage
-    if (profile.avatarUrl && profile.avatarUrl.trim() !== '' && profile.avatarUrl !== '/logo.png' && profile.avatarUrl !== '/profile.png.jpeg') {
-      try {
-        localStorage.setItem('vyron_admin_custom_avatar_permanent', profile.avatarUrl);
-        localStorage.setItem('vyron_admin_custom_avatar', profile.avatarUrl);
-      } catch {}
-    }
+    syncLocalAvatarCache(toStore.avatarUrl, Boolean(options?.explicitAvatarChange));
   } catch (err) {
     console.error('Failed to save profile to localStorage:', err);
   }

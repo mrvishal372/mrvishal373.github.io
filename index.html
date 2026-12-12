@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>VYRON TYPING — Complete Professional Typing Platform</title>
     <meta name="description" content="VYRON TYPING - Modern professional typing practice and competitive exam preparation platform. Touch typing lessons, real-time mechanical switch feedback, coding syntax, and verified certificates." />
     <meta property="og:title" content="VYRON TYPING — Complete Professional Typing Platform" />
@@ -34,7 +34,8 @@
           if (!savedTheme) {
             savedTheme = localStorage.getItem('vyron_visitor_theme');
           }
-          var isDark = savedTheme === 'dark';
+          var hasVisited = localStorage.getItem('bharatjugaad_has_visited_v1');
+          var isDark = savedTheme ? savedTheme === 'dark' : !hasVisited;
           var color = isDark ? '#020617' : '#ffffff';
           var barStyle = isDark ? 'black-translucent' : 'default';
 

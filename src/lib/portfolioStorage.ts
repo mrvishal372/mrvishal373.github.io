@@ -4,7 +4,14 @@ import { auth, db } from './firebase';
 import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore';
 import { signInAnonymously } from 'firebase/auth';
 import { adminSavePortfolio } from './adminAuth';
-import { isCustomAvatarUrl } from './defaultAvatar';
+import {
+  DEFAULT_PROFILE_PHOTO,
+  broadcastAvatarUpdate,
+  isCustomAvatarUrl,
+  resolveCanonicalAvatarUrl,
+  syncLocalAvatarCache,
+} from './defaultAvatar';
+import { extractCanonicalCloudAvatar } from './firebaseSync';
 
 export const STORAGE_KEY = 'bharatjugaad_custom_user_portfolio_v3';
 const DB_NAME = 'BharatJugaadPortfolioDB';
@@ -56,31 +63,32 @@ export function smartMergePortfolio(
 ): PersonalPortfolioData {
   if (!incoming) return { ...existing };
 
-  const isIncomingNewer = Boolean(
-    incoming.updatedAt && incoming.updatedAt > (existing.updatedAt || 0)
-  );
+  const existingTs = existing.updatedAt || 0;
+  const incomingTs = incoming.updatedAt || 0;
+  const isIncomingNewer = Boolean(incomingTs > 0 && incomingTs > existingTs);
+  const isExistingStrictlyNewer = Boolean(existingTs > 0 && incomingTs > 0 && existingTs > incomingTs);
 
-  // 1. Avatar selection (never let default template placeholder overwrite a custom uploaded avatar!)
+  // 1. Avatar selection (strictly obey the newer timestamp so stale snapshots cannot overwrite updates,
+  // while explicit admin resets to default are respected across all views)
   let finalAvatar = existing.avatarUrl || '';
   if (isIncomingNewer) {
-    if (incoming.avatarUrl) {
-      finalAvatar = incoming.avatarUrl;
-    }
+    finalAvatar =
+      incoming.avatarUrl !== undefined
+        ? resolveCanonicalAvatarUrl(incoming.avatarUrl)
+        : resolveCanonicalAvatarUrl(finalAvatar);
+  } else if (isExistingStrictlyNewer) {
+    finalAvatar = resolveCanonicalAvatarUrl(finalAvatar);
+  } else if (isCustomAvatarUrl(incoming.avatarUrl)) {
+    finalAvatar = incoming.avatarUrl!.trim();
+  } else if (isCustomAvatarUrl(finalAvatar)) {
+    finalAvatar = finalAvatar.trim();
+  } else if (typeof window !== 'undefined') {
+    const perm =
+      localStorage.getItem('vyron_admin_custom_avatar_permanent') ||
+      localStorage.getItem('vyron_admin_custom_avatar');
+    finalAvatar = isCustomAvatarUrl(perm) ? perm!.trim() : DEFAULT_PROFILE_PHOTO;
   } else {
-    if (isCustomAvatarUrl(incoming.avatarUrl)) {
-      finalAvatar = incoming.avatarUrl!;
-    } else if (!isCustomAvatarUrl(finalAvatar)) {
-      if (typeof window !== 'undefined') {
-        const perm = localStorage.getItem('vyron_admin_custom_avatar_permanent') || localStorage.getItem('vyron_admin_custom_avatar');
-        if (isCustomAvatarUrl(perm)) {
-          finalAvatar = perm!;
-        } else {
-          finalAvatar = incoming.avatarUrl || finalAvatar || '/profile.png.jpeg';
-        }
-      } else {
-        finalAvatar = incoming.avatarUrl || finalAvatar || '/profile.png.jpeg';
-      }
-    }
+    finalAvatar = DEFAULT_PROFILE_PHOTO;
   }
 
   // 2. Cover Banner (never let default empty banner overwrite admin's custom banner on redeploy)
@@ -284,6 +292,22 @@ export async function readFromIndexedDB<T>(key: string): Promise<T | null> {
   }
 }
 
+// Delete from IndexedDB
+export async function deleteFromIndexedDB(key: string): Promise<void> {
+  try {
+    const idb = await openIndexedDB();
+    return new Promise((resolve, reject) => {
+      const tx = idb.transaction(DB_STORE, 'readwrite');
+      const store = tx.objectStore(DB_STORE);
+      const req = store.delete(key);
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+  } catch (err) {
+    console.warn('IndexedDB delete fallback:', err);
+  }
+}
+
 // Load personal portfolio (synchronous initial read from localStorage, followed by IndexedDB / Firestore)
 export function loadPortfolioSync(): PersonalPortfolioData {
   const baseDefaults: PersonalPortfolioData = (defaultPortfolioJson && (defaultPortfolioJson as any).fullName)
@@ -304,7 +328,9 @@ export function loadPortfolioSync(): PersonalPortfolioData {
     
     const result = { ...baseDefaults, ...parsed };
     if (isCustomAvatarUrl(permanentCustom)) {
-      result.avatarUrl = permanentCustom!;
+      result.avatarUrl = permanentCustom!.trim();
+    } else {
+      result.avatarUrl = resolveCanonicalAvatarUrl(result.avatarUrl);
     }
     return result;
   } catch (e) {
@@ -365,8 +391,8 @@ export async function loadPortfolioAsync(): Promise<{ data: PersonalPortfolioDat
   if (persistentDocs && persistentDocs.length > 0) {
     currentWorkingData = smartMergePortfolio(currentWorkingData, { documents: persistentDocs });
   }
-  if (persistentAvatar && isCustomAvatarUrl(persistentAvatar)) {
-    currentWorkingData.avatarUrl = persistentAvatar;
+  if (persistentAvatar && isCustomAvatarUrl(persistentAvatar) && !isCustomAvatarUrl(currentWorkingData.avatarUrl) && !currentWorkingData.updatedAt) {
+    currentWorkingData.avatarUrl = persistentAvatar.trim();
   }
 
   // Concurrently fetch from Backend API and Cloud Firestore with zero blocking
@@ -403,9 +429,19 @@ export async function loadPortfolioAsync(): Promise<{ data: PersonalPortfolioDat
       if (snap.exists()) {
         const cloudData = snap.data();
         if (cloudData.personalPortfolio) {
-          const t = cloudData.personalPortfolio.updatedAt || (cloudData.updatedAt ? new Date(cloudData.updatedAt).getTime() : 0);
+          const cloudAvatar = extractCanonicalCloudAvatar(cloudData);
+          const portfolioCopy = cloudAvatar !== undefined
+            ? { ...cloudData.personalPortfolio, avatarUrl: cloudAvatar }
+            : cloudData.personalPortfolio;
+          const portfolioTs = typeof cloudData.personalPortfolio.updatedAt === 'number'
+            ? cloudData.personalPortfolio.updatedAt
+            : 0;
+          const docTs = cloudData.updatedAt
+            ? (typeof cloudData.updatedAt === 'number' ? cloudData.updatedAt : new Date(cloudData.updatedAt).getTime() || 0)
+            : 0;
+          const t = Math.max(portfolioTs, docTs);
           firestoreCandidate = {
-            portfolio: cloudData.personalPortfolio,
+            portfolio: { ...portfolioCopy, updatedAt: t || portfolioCopy.updatedAt },
             updatedAt: t
           };
         }
@@ -435,17 +471,22 @@ export async function loadPortfolioAsync(): Promise<{ data: PersonalPortfolioDat
 
   if (freshestCandidate && freshestCandidate.portfolio) {
     const merged = smartMergePortfolio(currentWorkingData, freshestCandidate.portfolio);
-    lastKnownPortfolioTimestamp = freshestCandidate.updatedAt || Date.now();
+    merged.avatarUrl = resolveCanonicalAvatarUrl(merged.avatarUrl);
+    lastKnownPortfolioTimestamp = Math.max(lastKnownPortfolioTimestamp, freshestCandidate.updatedAt || merged.updatedAt || 0);
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+      syncLocalAvatarCache(merged.avatarUrl, true);
       await saveToIndexedDB(STORAGE_KEY, merged);
       if (merged.documents && merged.documents.length > 0) {
         await saveToIndexedDB('vyron_persistent_documents', merged.documents);
       }
       if (isCustomAvatarUrl(merged.avatarUrl)) {
         await saveToIndexedDB('vyron_admin_avatar', merged.avatarUrl);
+      } else {
+        await deleteFromIndexedDB('vyron_admin_avatar');
       }
     } catch {}
+    broadcastAvatarUpdate(merged.avatarUrl, merged.fullName);
     return { data: merged, fromCloud: true };
   }
 
@@ -466,32 +507,34 @@ export function subscribeToPortfolioUpdates(onUpdate: (data: PersonalPortfolioDa
   const handleFreshData = (fresh: Partial<PersonalPortfolioData>, timestamp?: number) => {
     if (!isSubscribed || !fresh) return;
     const current = loadPortfolioSync();
-    const merged = smartMergePortfolio(current, fresh);
+    const incomingWithTs = timestamp && (!fresh.updatedAt || timestamp > fresh.updatedAt)
+      ? { ...fresh, updatedAt: timestamp }
+      : fresh;
+    const merged = smartMergePortfolio(current, incomingWithTs);
+    merged.avatarUrl = resolveCanonicalAvatarUrl(merged.avatarUrl);
     if (timestamp) {
-      lastKnownPortfolioTimestamp = timestamp;
+      lastKnownPortfolioTimestamp = Math.max(lastKnownPortfolioTimestamp, timestamp);
     }
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+      syncLocalAvatarCache(merged.avatarUrl, true);
       saveToIndexedDB(STORAGE_KEY, merged);
       if (merged.documents && merged.documents.length > 0) {
         saveToIndexedDB('vyron_persistent_documents', merged.documents);
       }
       if (isCustomAvatarUrl(merged.avatarUrl)) {
         saveToIndexedDB('vyron_admin_avatar', merged.avatarUrl);
+      } else {
+        deleteFromIndexedDB('vyron_admin_avatar');
       }
     } catch {}
 
     onUpdate(merged);
 
-    // Notify all UI elements across the app (Header, Logo, HomeView, ProfileView)
+    // Notify all UI elements across the app (Header, Footer, Logo, BottomNav, ProfileView)
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('portfolio_synced_from_cloud', { detail: merged }));
-      if (merged.avatarUrl) {
-        window.dispatchEvent(new CustomEvent('portfolio_photo_updated', { detail: { avatarUrl: merged.avatarUrl } }));
-      }
-      if (merged.fullName) {
-        window.dispatchEvent(new CustomEvent('profile_info_updated', { detail: { name: merged.fullName, avatarUrl: merged.avatarUrl } }));
-      }
+      broadcastAvatarUpdate(merged.avatarUrl, merged.fullName);
     }
   };
 
@@ -547,12 +590,13 @@ export function subscribeToPortfolioUpdates(onUpdate: (data: PersonalPortfolioDa
           const msg = JSON.parse(event.data);
           if (msg.portfolio && isSubscribed) {
             handleFreshData(msg.portfolio, msg.updatedAt);
-          }
-          if (msg.profile && isSubscribed && typeof window !== 'undefined') {
-            if (msg.profile.name || msg.profile.avatarUrl) {
-              window.dispatchEvent(new CustomEvent('profile_info_updated', {
-                detail: { name: msg.profile.name, avatarUrl: msg.profile.avatarUrl }
-              }));
+          } else if (msg.profile && isSubscribed && typeof window !== 'undefined') {
+            if (msg.profile.name || 'avatarUrl' in msg.profile) {
+              const canonical = resolveCanonicalAvatarUrl(msg.profile.avatarUrl);
+              if ('avatarUrl' in msg.profile) {
+                syncLocalAvatarCache(canonical, true);
+              }
+              broadcastAvatarUpdate(canonical, msg.profile.name);
             }
           }
         } catch (err) {}
@@ -641,8 +685,18 @@ export function subscribeToPortfolioUpdates(onUpdate: (data: PersonalPortfolioDa
       if (snap.exists() && isSubscribed) {
         const data = snap.data();
         if (data.personalPortfolio) {
-          const t = data.personalPortfolio.updatedAt || (data.updatedAt ? new Date(data.updatedAt).getTime() : Date.now());
-          handleFreshData(data.personalPortfolio, t);
+          const cloudAvatar = extractCanonicalCloudAvatar(data);
+          const portfolioCopy = cloudAvatar !== undefined
+            ? { ...data.personalPortfolio, avatarUrl: cloudAvatar }
+            : data.personalPortfolio;
+          const portfolioTs = typeof data.personalPortfolio.updatedAt === 'number'
+            ? data.personalPortfolio.updatedAt
+            : 0;
+          const docTs = data.updatedAt
+            ? (typeof data.updatedAt === 'number' ? data.updatedAt : new Date(data.updatedAt).getTime() || 0)
+            : 0;
+          const t = Math.max(portfolioTs, docTs) || Date.now();
+          handleFreshData(portfolioCopy, t);
         }
       }
     }, (err) => {
@@ -672,21 +726,21 @@ export async function savePortfolioPermanently(data: PersonalPortfolioData): Pro
   const cleanData = JSON.parse(JSON.stringify(data));
   const now = Date.now();
   cleanData.updatedAt = now;
-
-  // 1. Permanent Local Custom Avatar & Documents Backup
-  if (isCustomAvatarUrl(cleanData.avatarUrl)) {
-    try {
-      localStorage.setItem('vyron_admin_custom_avatar_permanent', cleanData.avatarUrl);
-      localStorage.setItem('vyron_admin_custom_avatar', cleanData.avatarUrl);
-    } catch {}
+  cleanData.avatarUrl = resolveCanonicalAvatarUrl(cleanData.avatarUrl);
+  if (cleanData.avatarUrl.startsWith('data:image/') && cleanData.avatarUrl.length > 300000) {
+    cleanData.avatarUrl = await compressImageForStorage(cleanData.avatarUrl, 512, 512, 0.8);
   }
+  lastKnownPortfolioTimestamp = now;
 
-  // 2. Save to LocalStorage
+  // 1. Save to LocalStorage
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(cleanData));
   } catch (localErr) {
     console.warn('LocalStorage quota limit reached, relying on IndexedDB:', localErr);
   }
+
+  // 2. Keep all localStorage avatar layers (custom backup, profile, legacy keys) byte-identical (clearing on reset)
+  syncLocalAvatarCache(cleanData.avatarUrl, true);
 
   // 3. Save to IndexedDB (handles large multi-megabyte PDFs and images without quota limits)
   await saveToIndexedDB(STORAGE_KEY, cleanData);
@@ -695,6 +749,8 @@ export async function savePortfolioPermanently(data: PersonalPortfolioData): Pro
   }
   if (isCustomAvatarUrl(cleanData.avatarUrl)) {
     await saveToIndexedDB('vyron_admin_avatar', cleanData.avatarUrl);
+  } else {
+    await deleteFromIndexedDB('vyron_admin_avatar');
   }
 
   // 4. Broadcast 0ms across tabs on the same device
@@ -706,15 +762,10 @@ export async function savePortfolioPermanently(data: PersonalPortfolioData): Pro
     }
   } catch {}
 
-  // 5. Broadcast locally in current window
+  // 5. Broadcast locally in current window (covers both custom updates and resets to default)
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('portfolio_synced_from_cloud', { detail: cleanData }));
-    if (cleanData.avatarUrl) {
-      window.dispatchEvent(new CustomEvent('portfolio_photo_updated', { detail: { avatarUrl: cleanData.avatarUrl } }));
-    }
-    if (cleanData.fullName) {
-      window.dispatchEvent(new CustomEvent('profile_info_updated', { detail: { name: cleanData.fullName, avatarUrl: cleanData.avatarUrl } }));
-    }
+    broadcastAvatarUpdate(cleanData.avatarUrl, cleanData.fullName);
   }
 
   // 6. Save to Backend Server (triggers instant SSE broadcast to all connected devices in <20ms)

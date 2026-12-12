@@ -14,11 +14,20 @@ import { User as FirebaseUser } from 'firebase/auth';
 import { ProfilePhotoCropModal } from '../ProfilePhotoCropModal';
 import { ProfileHeaderAnimation } from '../TabHeroAnimations';
 import { AvatarPickerModal } from '../AvatarPickerModal';
-import { getEffectiveAvatarUrl, DEFAULT_AVATAR_DATA_URI } from '../../lib/defaultAvatar';
+import {
+  DEFAULT_PROFILE_PHOTO,
+  broadcastAvatarUpdate,
+  getEffectiveAvatarUrl,
+  handleAvatarImageError,
+  isCustomAvatarUrl,
+  resolveCanonicalAvatarUrl,
+  syncLocalAvatarCache,
+} from '../../lib/defaultAvatar';
 import { VishalPortfolioSection } from '../profile/VishalPortfolioSection';
 import { ProfilePhotoZoomModal } from '../profile/ProfilePhotoZoomModal';
 import { SwipeToDeleteItem } from '../common/SwipeToDeleteItem';
 import { loadVishalProfile, saveVishalProfile } from '../../lib/vishalProfileData';
+import { deleteFromIndexedDB } from '../../lib/portfolioStorage';
 import { adminSaveProfile, hasAdminSession } from '../../lib/adminAuth';
 import { ScrollReveal } from '../common/ScrollReveal';
 
@@ -211,6 +220,23 @@ export const ProfileView: React.FC<ProfileViewProps> = React.memo(({
     e.target.value = '';
   };
 
+  const applyGlobalAvatarChange = (nextAvatarUrl: string) => {
+    const canonical = resolveCanonicalAvatarUrl(nextAvatarUrl);
+    try {
+      syncLocalAvatarCache(canonical, true);
+      if (!isCustomAvatarUrl(canonical)) {
+        deleteFromIndexedDB('vyron_admin_avatar');
+      }
+      onUpdateProfile({ avatarUrl: canonical });
+      const p = loadVishalProfile();
+      saveVishalProfile({ ...p, avatarUrl: canonical });
+      adminSaveProfile({ ...profile, avatarUrl: canonical }).catch(() => {});
+      broadcastAvatarUpdate(canonical, profile.name);
+    } catch (err) {
+      console.warn('Global photo sync error:', err);
+    }
+  };
+
   // Save cropped photo globally across the app
   const handleSaveCroppedPhoto = async (croppedBase64: string) => {
     let finalUrl = croppedBase64;
@@ -220,11 +246,8 @@ export const ProfileView: React.FC<ProfileViewProps> = React.memo(({
       const { auth } = await import('../../lib/firebaseSync');
       if (auth.currentUser) {
         const { uploadFileToCloud } = await import('../../lib/storageSync');
-        // Convert Base64 to Blob
         const res = await fetch(croppedBase64);
         const blob = await res.blob();
-        
-        // Generate a random path
         const path = `avatars/${Date.now()}_avatar.jpg`;
         const cloudUrl = await uploadFileToCloud(auth.currentUser.uid, path, new File([blob], 'avatar.jpg', { type: blob.type }));
         finalUrl = cloudUrl;
@@ -233,23 +256,7 @@ export const ProfileView: React.FC<ProfileViewProps> = React.memo(({
       console.warn('Failed to upload avatar to cloud, falling back to base64', err);
     }
 
-    onUpdateProfile({ avatarUrl: finalUrl });
-    try {
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('vyron_admin_custom_avatar_permanent', finalUrl);
-        localStorage.setItem('vyron_admin_custom_avatar', finalUrl);
-      }
-      const p = loadVishalProfile();
-      const updatedPortfolio = { ...p, avatarUrl: finalUrl };
-      saveVishalProfile(updatedPortfolio);
-      adminSaveProfile({ ...profile, avatarUrl: finalUrl }).catch(() => {});
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('portfolio_photo_updated', { detail: { avatarUrl: finalUrl } }));
-        window.dispatchEvent(new CustomEvent('profile_info_updated', { detail: { avatarUrl: finalUrl, name: profile.name } }));
-      }
-    } catch (err) {
-      console.warn('Global photo sync error:', err);
-    }
+    applyGlobalAvatarChange(finalUrl);
     setRawImageSrc(null);
   };
 
@@ -259,20 +266,7 @@ export const ProfileView: React.FC<ProfileViewProps> = React.memo(({
       ? 'क्या आप अपनी पोर्टफोलियो और प्रोफ़ाइल DP को डिफ़ॉल्ट पर रीसेट करना चाहते हैं?' 
       : 'Are you sure you want to reset your portfolio and profile DP to default?';
     if (confirm(confirmMsg)) {
-      const defUrl = '/profile.png.jpeg';
-      onUpdateProfile({ avatarUrl: defUrl });
-      try {
-        const p = loadVishalProfile();
-        const updatedPortfolio = { ...p, avatarUrl: defUrl };
-        saveVishalProfile(updatedPortfolio);
-        adminSaveProfile({ ...profile, avatarUrl: defUrl }).catch(() => {});
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('portfolio_photo_updated', { detail: { avatarUrl: defUrl } }));
-          window.dispatchEvent(new CustomEvent('profile_info_updated', { detail: { avatarUrl: defUrl, name: profile.name } }));
-        }
-      } catch (err) {
-        console.warn('Global photo reset error:', err);
-      }
+      applyGlobalAvatarChange(DEFAULT_PROFILE_PHOTO);
     }
   };
 
@@ -355,16 +349,7 @@ export const ProfileView: React.FC<ProfileViewProps> = React.memo(({
         <AvatarPickerModal
           currentAvatarUrl={profile.avatarUrl}
           onSelectAvatar={(dataUri) => {
-            onUpdateProfile({ avatarUrl: dataUri });
-            try {
-              const p = loadVishalProfile();
-              saveVishalProfile({ ...p, avatarUrl: dataUri });
-              if (typeof window !== 'undefined') {
-                window.dispatchEvent(new CustomEvent('portfolio_photo_updated', { detail: { avatarUrl: dataUri } }));
-              }
-            } catch (err) {
-              console.warn('Global avatar sync error:', err);
-            }
+            applyGlobalAvatarChange(dataUri);
             setIsAvatarPickerOpen(false);
           }}
           onOpenUpload={() => {
@@ -443,6 +428,8 @@ export const ProfileView: React.FC<ProfileViewProps> = React.memo(({
                         src={getEffectiveAvatarUrl(profile.avatarUrl)}
                         alt={profile.name || 'Profile'}
                         className="w-full h-full object-cover object-center absolute inset-0 transition-transform duration-300 group-hover:scale-105"
+                        referrerPolicy="no-referrer"
+                        onError={handleAvatarImageError}
                       />
                     </AnimatePresence>
 
@@ -817,10 +804,12 @@ export const ProfileView: React.FC<ProfileViewProps> = React.memo(({
                     <div className="relative group shrink-0">
                       <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full p-0.5 bg-gradient-to-tr from-[#000080] via-amber-400 to-[#138808] shadow-lg shadow-amber-500/20 overflow-hidden">
                         <img
-                          key={profile.avatarUrl || 'settings-dp-preview'}
+                          key={getEffectiveAvatarUrl(profile.avatarUrl)}
                           src={getEffectiveAvatarUrl(profile.avatarUrl)}
                           alt={profile.name || 'Portfolio DP'}
                           className="w-full h-full object-cover rounded-full bg-slate-100 dark:bg-slate-800"
+                          referrerPolicy="no-referrer"
+                          onError={handleAvatarImageError}
                         />
                       </div>
                       <button

@@ -1,5 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { getEffectiveAvatarUrl } from '../lib/defaultAvatar';
+import {
+  DEFAULT_PROFILE_PHOTO,
+  getEffectiveAvatarUrl,
+  handleAvatarImageError,
+  resolveCanonicalAvatarUrl,
+} from '../lib/defaultAvatar';
 
 interface LogoProps {
   size?: 'sm' | 'md' | 'lg';
@@ -17,23 +22,48 @@ export const Logo: React.FC<LogoProps> = ({
   avatarUrl 
 }) => {
   const isWhiteText = lightText || className.split(' ').includes('text-white');
-  const [currentAvatar, setCurrentAvatar] = useState<string>(() => avatarUrl || getEffectiveAvatarUrl());
+  const [currentAvatar, setCurrentAvatar] = useState<string>(() => getEffectiveAvatarUrl(avatarUrl));
 
   useEffect(() => {
-    if (avatarUrl) {
-      setCurrentAvatar(avatarUrl);
-    }
+    setCurrentAvatar(getEffectiveAvatarUrl(avatarUrl));
   }, [avatarUrl]);
 
   useEffect(() => {
     const handleAvatarUpdate = (e: Event) => {
+      const customEvent = e as CustomEvent<{ avatarUrl?: string; isReset?: boolean }>;
+      if (!customEvent.detail) return;
+      if (customEvent.detail.isReset) {
+        setCurrentAvatar(DEFAULT_PROFILE_PHOTO);
+      } else if ('avatarUrl' in customEvent.detail) {
+        setCurrentAvatar(resolveCanonicalAvatarUrl(customEvent.detail.avatarUrl));
+      }
+    };
+    const handlePortfolioSynced = (e: Event) => {
       const customEvent = e as CustomEvent<{ avatarUrl?: string }>;
-      if (customEvent.detail?.avatarUrl) {
-        setCurrentAvatar(customEvent.detail.avatarUrl);
+      if (customEvent.detail && 'avatarUrl' in customEvent.detail) {
+        setCurrentAvatar(resolveCanonicalAvatarUrl(customEvent.detail.avatarUrl));
+      }
+    };
+    const handleStorage = (e: StorageEvent) => {
+      if (
+        e.key === 'vyron_admin_custom_avatar_permanent' ||
+        e.key === 'vyron_admin_custom_avatar' ||
+        e.key === 'bharatjugaad_custom_user_portfolio_v3' ||
+        e.key === 'bharatjugaad_user_profile_v1'
+      ) {
+        setCurrentAvatar(getEffectiveAvatarUrl());
       }
     };
     window.addEventListener('portfolio_photo_updated', handleAvatarUpdate);
-    return () => window.removeEventListener('portfolio_photo_updated', handleAvatarUpdate);
+    window.addEventListener('profile_info_updated', handleAvatarUpdate);
+    window.addEventListener('portfolio_synced_from_cloud', handlePortfolioSynced);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener('portfolio_photo_updated', handleAvatarUpdate);
+      window.removeEventListener('profile_info_updated', handleAvatarUpdate);
+      window.removeEventListener('portfolio_synced_from_cloud', handlePortfolioSynced);
+      window.removeEventListener('storage', handleStorage);
+    };
   }, []);
 
   const iconSizes = {
@@ -71,12 +101,7 @@ export const Logo: React.FC<LogoProps> = ({
             alt="Vishal Kumar Yadav"
             className="w-full h-full object-cover rounded-full group-hover:scale-110 transition-transform duration-300 select-none"
             referrerPolicy="no-referrer"
-            onError={(e) => {
-              const target = e.currentTarget;
-              if (target.src !== window.location.origin + '/profile.svg' && target.src !== '/profile.svg') {
-                target.src = '/profile.svg';
-              }
-            }}
+            onError={handleAvatarImageError}
           />
         </div>
       </div>

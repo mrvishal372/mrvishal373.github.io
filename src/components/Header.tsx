@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Logo } from './Logo';
 import { NavTab, UserProfile } from '../types';
 import { Mic, Globe, Bell, User, Moon, Sun, Search, SlidersHorizontal, X, ChevronRight, Check, Shield, Settings, LogOut, Key, Lock, ArrowLeft, Eye, EyeOff, AlertTriangle, Loader2, Terminal, Keyboard } from 'lucide-react';
-import { getEffectiveAvatarUrl } from '../lib/defaultAvatar';
+import { getEffectiveAvatarUrl, handleAvatarImageError } from '../lib/defaultAvatar';
 import { AiRainbowButton } from './AiRainbowButton';
 import { adminLogin } from '../lib/adminAuth';
 
@@ -215,7 +215,7 @@ export const Header: React.FC<HeaderProps> = React.memo(({
   return (
     <>
       <header
-        className={`fixed top-0 left-0 right-0 z-50 w-full pt-[env(safe-area-inset-top,0px)] lg:pt-0 pointer-events-auto translate-y-0 opacity-100 transition-colors duration-300 ${
+        className={`fixed top-0 left-0 right-0 z-50 w-full pt-[env(safe-area-inset-top,0px)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] pointer-events-auto translate-y-0 opacity-100 transition-colors duration-300 ${
           isModalOpen ? 'max-lg:hidden max-lg:opacity-0 max-lg:pointer-events-none' : ''
         }`}
         style={{ transform: 'translate3d(0,0,0)', contain: 'layout style' }}
@@ -243,15 +243,25 @@ export const Header: React.FC<HeaderProps> = React.memo(({
 
         {/* Ultra Glass Specular Reflection Highlight & Gloss Sheen */}
         <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-slate-300/50 dark:via-white/20 to-transparent pointer-events-none z-10" />
-        <div className="w-full px-3 sm:px-6 lg:px-10 h-13 sm:h-16 flex items-center justify-between gap-1 sm:gap-3 min-w-0 relative z-20">
+        <div className="w-full max-w-[1600px] 2xl:max-w-[1680px] mx-auto px-3 sm:px-6 lg:px-10 h-14 sm:h-16 flex items-center justify-between gap-1.5 sm:gap-3 min-w-0 relative z-20">
         {/* Left: Brand Logo & Title */}
         <div 
+          role="button"
+          tabIndex={0}
           onClick={() => {
             setIsQuickMenuOpen(false);
             onNavigateTab('home');
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
-          className="cursor-pointer flex items-center gap-1 sm:gap-2 group hover:opacity-90 transition-opacity flex-shrink-0 min-w-max"
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setIsQuickMenuOpen(false);
+              onNavigateTab('home');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+          }}
+          className="cursor-pointer flex items-center gap-1 sm:gap-2 group hover:opacity-90 transition-opacity min-w-0 shrink overflow-hidden rounded-xl"
         >
           <Logo size="sm" showTagline={true} className="sm:hidden" avatarUrl={profile.avatarUrl} />
           <Logo size="md" showTagline={true} className="hidden sm:flex" avatarUrl={profile.avatarUrl} />
@@ -282,7 +292,7 @@ export const Header: React.FC<HeaderProps> = React.memo(({
               setIsQuickMenuOpen(false);
               onOpenSearch();
             }}
-            className="w-8 h-8 sm:w-9 sm:h-9 text-slate-700 dark:text-slate-200 bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-full transition-colors border border-slate-200/80 dark:border-white/10 relative flex items-center justify-center flex-shrink-0 shadow-2xs touch-manipulation cursor-pointer"
+            className="w-9 h-9 text-slate-700 dark:text-slate-200 bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-full transition-colors border border-slate-200/80 dark:border-white/10 relative flex items-center justify-center flex-shrink-0 shadow-2xs touch-manipulation cursor-pointer"
             title={isHi ? 'खोजें (Search)' : 'Global Search'}
             aria-label={isHi ? 'सर्च' : 'Search'}
           >
@@ -390,7 +400,7 @@ export const Header: React.FC<HeaderProps> = React.memo(({
               e.stopPropagation();
               setIsQuickMenuOpen((prev) => !prev);
             }}
-            className={`w-8 h-8 sm:w-auto sm:h-9 px-0 sm:px-3 rounded-full transition-all border flex items-center justify-center gap-1.5 relative shadow-2xs touch-manipulation cursor-pointer flex-shrink-0 ${
+            className={`w-9 h-9 sm:w-auto px-0 sm:px-3 rounded-full transition-all border flex items-center justify-center gap-1.5 relative shadow-2xs touch-manipulation cursor-pointer flex-shrink-0 ${
               isQuickMenuOpen
                 ? 'bg-[#000080] text-white dark:bg-amber-400 dark:text-slate-950 border-[#000080] dark:border-amber-400 ring-2 ring-[#000080]/30 dark:ring-amber-400/40'
                 : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -601,9 +611,12 @@ export const Header: React.FC<HeaderProps> = React.memo(({
                     <div className="flex items-center gap-2.5 min-w-0 flex-1">
                       <div className="w-8 h-8 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 shrink-0 bg-slate-200 dark:bg-slate-800">
                         <img
+                          key={getEffectiveAvatarUrl(profile.avatarUrl)}
                           src={getEffectiveAvatarUrl(profile.avatarUrl)}
                           alt={profile.name || 'Vishal Yadav'}
                           className="w-full h-full object-cover"
+                          referrerPolicy="no-referrer"
+                          onError={handleAvatarImageError}
                         />
                       </div>
                       <div className="flex flex-col text-left truncate flex-1">

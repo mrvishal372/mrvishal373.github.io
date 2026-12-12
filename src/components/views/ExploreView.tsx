@@ -1,4 +1,4 @@
-import React, { useState, useRef, useMemo, memo, useEffect } from 'react';
+import React, { useState, useRef, useMemo, memo, useEffect, Suspense, lazy } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { UserProfile, ModuleId } from '../../types';
 import { 
@@ -22,7 +22,9 @@ import {
   Eye,
   Activity,
   Zap,
-  ExternalLink
+  ExternalLink,
+  CalendarCheck,
+  BarChart3
 } from 'lucide-react';
 import { ExploreHeaderAnimation } from '../TabHeroAnimations';
 import { appleCardHover, appleCardTap, appleSpringFast } from '../../lib/motionTokens';
@@ -36,6 +38,10 @@ import { YouTubeChannelSection } from '../modules/youtube/YouTubeChannelSection'
 import { subscribeToVideoUpdates, DEFAULT_VIDEOS } from '../../lib/videoStorage';
 import { YouTubeVideo } from '../../types/video';
 import { ScrollReveal } from '../common/ScrollReveal';
+
+const AttendanceManager = lazy(() =>
+  import('../modules/attendance/AttendanceManager').then((m) => ({ default: m.AttendanceManager }))
+);
 
 interface ExploreViewProps {
   profile: UserProfile;
@@ -59,8 +65,8 @@ export const ExploreView: React.FC<ExploreViewProps> = memo(({
   // 'All' is placed FIRST as requested!
   const categories = useMemo(() => {
     return isAdmin
-      ? ['All', 'YouTube', 'Games', 'Typing', 'Coding Lab', 'App Code']
-      : ['All', 'YouTube', 'Games', 'Typing', 'Coding Lab'];
+      ? ['All', 'YouTube', 'Games', 'Typing', 'Coding Lab', 'Attendance', 'App Code']
+      : ['All', 'YouTube', 'Games', 'Typing', 'Coding Lab', 'Attendance'];
   }, [isAdmin]);
 
   const [filterCategory, setFilterCategory] = useState<string>(() => {
@@ -195,6 +201,8 @@ export const ExploreView: React.FC<ExploreViewProps> = memo(({
                       ? 'bg-emerald-600 dark:bg-emerald-400'
                       : cat === 'Coding Lab'
                       ? 'bg-blue-600 dark:bg-sky-400'
+                      : cat === 'Attendance'
+                      ? 'bg-teal-600 dark:bg-teal-400'
                       : cat === 'App Code'
                       ? 'bg-amber-500 dark:bg-amber-400'
                       : 'bg-[#000080] dark:bg-amber-400'
@@ -217,6 +225,9 @@ export const ExploreView: React.FC<ExploreViewProps> = memo(({
                 )}
                 {cat === 'Coding Lab' && (
                   <Code2 className={`w-3.5 h-3.5 ${isActive ? 'text-white dark:text-slate-950' : 'text-blue-600 dark:text-sky-400'}`} />
+                )}
+                {cat === 'Attendance' && (
+                  <CalendarCheck className={`w-3.5 h-3.5 ${isActive ? 'text-white dark:text-slate-950' : 'text-teal-600 dark:text-teal-400'}`} />
                 )}
                 {cat === 'App Code' && (
                   <Terminal className={`w-3.5 h-3.5 ${isActive ? 'text-slate-950' : 'text-amber-500 dark:text-amber-400'}`} />
@@ -283,6 +294,22 @@ export const ExploreView: React.FC<ExploreViewProps> = memo(({
           ) : filterCategory === 'Coding Lab' ? (
             <ScrollReveal cascadeIndex={2} reducedMotion={profile.reducedMotion}>
               <CodingLab />
+            </ScrollReveal>
+          ) : filterCategory === 'Attendance' ? (
+            <ScrollReveal cascadeIndex={2} reducedMotion={profile.reducedMotion}>
+              <Suspense
+                fallback={
+                  <div className="p-8 rounded-3xl bg-white/80 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 text-center text-sm font-bold text-slate-600 dark:text-slate-300">
+                    Loading Attendance Management System...
+                  </div>
+                }
+              >
+                <AttendanceManager
+                  profile={profile}
+                  isAdmin={isAdmin}
+                  isAuthenticated={isAuthenticated}
+                />
+              </Suspense>
             </ScrollReveal>
           ) : (filterCategory === 'App Code' && isAdmin) ? (
             <ScrollReveal cascadeIndex={2} reducedMotion={profile.reducedMotion}>
@@ -590,6 +617,82 @@ export const ExploreView: React.FC<ExploreViewProps> = memo(({
                     <span>Launch Online IDE & Run Code →</span>
                   </button>
                 </div>
+              </div>
+            </ScrollReveal>
+
+            {/* 4.5 📅 Attendance Management System Section */}
+            <ScrollReveal cascadeIndex={5} duration={0.45} blur={0} yOffset={16} reducedMotion={profile.reducedMotion}>
+              <div className="p-4 sm:p-6 rounded-3xl bg-gradient-to-br from-white/95 via-teal-50/25 to-slate-50/90 dark:from-slate-900/90 dark:via-teal-950/20 dark:to-[#000080]/20 backdrop-blur-xl border-2 border-teal-500/30 dark:border-teal-500/20 shadow-md space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-1 border-b border-teal-200/50 dark:border-teal-900/40">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-teal-600 to-emerald-500 text-white flex items-center justify-center shadow-md shadow-teal-500/30 shrink-0">
+                      <CalendarCheck className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
+                          Attendance Management System
+                        </h3>
+                        <span className="px-2 py-0.5 rounded-full bg-teal-100 dark:bg-teal-950 text-teal-700 dark:text-teal-300 text-[10px] font-bold border border-teal-200 dark:border-teal-900">
+                          Daily & Monthly
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-300">
+                        Mark class-by-class daily attendance, inspect Jan–Dec monthly reports & interactive calendar
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleSelectCategory('Attendance')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-95 shrink-0 self-start sm:self-auto"
+                  >
+                    <span>Open Attendance</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                  <div className="p-3.5 rounded-2xl bg-white/80 dark:bg-slate-800/70 border border-teal-200/60 dark:border-teal-800/40 space-y-1">
+                    <div className="flex items-center gap-2 text-teal-700 dark:text-teal-300 font-bold text-xs">
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Flexible Daily Classes</span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                      Add 4, 5, 6 or any number of classes per day and mark each Present or Absent.
+                    </p>
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl bg-white/80 dark:bg-slate-800/70 border border-teal-200/60 dark:border-teal-800/40 space-y-1">
+                    <div className="flex items-center gap-2 text-teal-700 dark:text-teal-300 font-bold text-xs">
+                      <BarChart3 className="w-4 h-4" />
+                      <span>Jan–Dec Monthly Reports</span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                      Automatic percentage calculation with interactive charts and persistent per-user storage.
+                    </p>
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl bg-white/80 dark:bg-slate-800/70 border border-teal-200/60 dark:border-teal-800/40 space-y-1">
+                    <div className="flex items-center gap-2 text-teal-700 dark:text-teal-300 font-bold text-xs">
+                      <CalendarCheck className="w-4 h-4" />
+                      <span>Interactive Calendar</span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                      Green, red, and neutral date indicators — tap any date to view or update classes.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => handleSelectCategory('Attendance')}
+                  className="w-full py-2.5 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer active:scale-98"
+                >
+                  <CalendarCheck className="w-4 h-4" />
+                  <span>Open Attendance Dashboard Now →</span>
+                </button>
               </div>
             </ScrollReveal>
 

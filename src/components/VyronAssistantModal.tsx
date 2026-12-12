@@ -7,12 +7,16 @@ import {
   GraduationCap, Building2, Bell, Search, MapPin, Image as ImageIcon,
   Music, Film, Brain, Upload, Play, Pause, Download, Sliders, Zap,
   Wrench, Navigation, Phone, ExternalLink, Compass, LocateFixed, Code,
-  FileText, Shield, AlertCircle, Maximize2, Minimize2
+  FileText, Shield, AlertCircle, Maximize2, Minimize2, Menu, PanelLeft, PanelLeftClose, Plus,
+  Camera, Check
 } from 'lucide-react';
 import { UserProfile, NotificationItem } from '../types';
 import { getFounderProfile } from '../lib/founderProfile';
-import { getAdminToken } from '../lib/adminAuth';
+import { getAdminToken, hasAdminSession } from '../lib/adminAuth';
 import { SmartNotesRenderer } from './SmartNotesRenderer';
+import { db } from '../lib/firebase';
+import { doc, onSnapshot } from 'firebase/firestore';
+import { ProfilePhotoCropModal } from './ProfilePhotoCropModal';
 
 interface VyronAssistantModalProps {
   isOpen: boolean;
@@ -21,6 +25,7 @@ interface VyronAssistantModalProps {
   profile?: UserProfile;
   notifications?: NotificationItem[];
   initialPrompt?: string;
+  isAdmin?: boolean;
 }
 
 interface ChatMessage {
@@ -38,7 +43,108 @@ export const VyronAssistantModal: React.FC<VyronAssistantModalProps> = React.mem
   profile,
   notifications = [],
   initialPrompt,
+  isAdmin = false,
 }) => {
+  const isEffectiveAdmin = Boolean(isAdmin || (typeof window !== 'undefined' && hasAdminSession()));
+
+  // Dedicated Vyron AI Custom Avatar State
+  const [vyronAvatarUrl, setVyronAvatarUrl] = useState<string | null>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        return localStorage.getItem('vyron_ai_custom_avatar') || null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  });
+
+  const [isPhotoPickerOpen, setIsPhotoPickerOpen] = useState(false);
+  const [isCroppingOpen, setIsCroppingOpen] = useState(false);
+  const [rawImageToCrop, setRawImageToCrop] = useState<string>('');
+  const [isSavingAvatar, setIsSavingAvatar] = useState(false);
+  const [avatarSaveToast, setAvatarSaveToast] = useState<string | null>(null);
+  const [avatarUrlInput, setAvatarUrlInput] = useState('');
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Fetch initial Vyron AI avatar from server & subscribe to Cloud Firestore
+  useEffect(() => {
+    fetch(`/api/vyron/avatar?_t=${Date.now()}`)
+      .then(res => res.json())
+      .then(data => {
+        if (data?.avatarUrl) {
+          setVyronAvatarUrl(data.avatarUrl);
+          try { localStorage.setItem('vyron_ai_custom_avatar', data.avatarUrl); } catch {}
+        }
+      })
+      .catch(() => {});
+
+    // Listen to real-time Cloud Firestore updates for Vyron AI avatar across all visitors & devices
+    try {
+      const unsubscribe = onSnapshot(doc(db, 'public_profiles', 'owner'), (snapshot) => {
+        if (snapshot.exists()) {
+          const d = snapshot.data();
+          if (d.vyronAiAvatar && typeof d.vyronAiAvatar === 'string') {
+            setVyronAvatarUrl(d.vyronAiAvatar);
+            try { localStorage.setItem('vyron_ai_custom_avatar', d.vyronAiAvatar); } catch {}
+          }
+        }
+      }, () => {});
+      return () => unsubscribe();
+    } catch {}
+  }, []);
+
+  const handleSaveVyronAvatar = async (newAvatarUrl: string) => {
+    setIsSavingAvatar(true);
+    try {
+      const token = getAdminToken() || '';
+      const res = await fetch('/api/admin/vyron-avatar', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ avatarUrl: newAvatarUrl })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setVyronAvatarUrl(newAvatarUrl);
+        try { localStorage.setItem('vyron_ai_custom_avatar', newAvatarUrl); } catch {}
+        setAvatarSaveToast('Vyron AI Photo सफलतापूर्वक सेव हो गई!');
+        setTimeout(() => setAvatarSaveToast(null), 3000);
+        setIsPhotoPickerOpen(false);
+        setIsCroppingOpen(false);
+      } else {
+        alert(data.error || 'Photo save karne me samasya aayi. Kripya punah prayas karein.');
+      }
+    } catch (err: any) {
+      alert('Network error: ' + (err?.message || 'Server se connect nahi ho paya'));
+    } finally {
+      setIsSavingAvatar(false);
+    }
+  };
+
+  const handlePhotoFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (!file.type.startsWith('image/')) {
+      alert('Kripya keval photo / image file select karein.');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const result = event.target?.result as string;
+      if (result) {
+        setRawImageToCrop(result);
+        setIsCroppingOpen(true);
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
   const [activeTab, setActiveTab] = useState<'chat' | 'nearby' | 'grounding' | 'image' | 'music' | 'video' | 'media'>('chat');
 
   // Chat State
@@ -59,8 +165,127 @@ export const VyronAssistantModal: React.FC<VyronAssistantModalProps> = React.mem
   const copyToastTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [useHighThinking, setUseHighThinking] = useState(false);
-  const [chatSpeedModel, setChatSpeedModel] = useState<'flash' | 'pro' | 'lite'>('flash');
+  const [chatSpeedModel, setChatSpeedModel] = useState<'flash' | 'pro' | 'lite'>('lite');
   const [vyronWorkingMode, setVyronWorkingMode] = useState<'general' | 'learn' | 'analyze' | 'developer'>('general');
+  const [isAutoMode, setIsAutoMode] = useState(true);
+  const [isScrolledDown, setIsScrolledDown] = useState(false);
+  const [isLeftDrawerOpen, setIsLeftDrawerOpen] = useState(false);
+  const [isDesktopSidebarOpen, setIsDesktopSidebarOpen] = useState(() => {
+    if (typeof window !== 'undefined') {
+      return window.innerWidth >= 768;
+    }
+    return true;
+  });
+
+  const toggleSidebar = () => {
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      setIsLeftDrawerOpen(prev => !prev);
+    } else {
+      setIsDesktopSidebarOpen(prev => !prev);
+    }
+  };
+
+  // Swipe gesture detection (ChatGPT-style swipe from left to right to open drawer)
+  const touchStartXRef = useRef<number | null>(null);
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length === 1) {
+      touchStartXRef.current = e.touches[0].clientX;
+    }
+  };
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (touchStartXRef.current !== null && e.changedTouches.length === 1) {
+      const deltaX = e.changedTouches[0].clientX - touchStartXRef.current;
+      if (deltaX > 70 && touchStartXRef.current < 80) {
+        setIsLeftDrawerOpen(true);
+      } else if (deltaX < -70 && isLeftDrawerOpen) {
+        setIsLeftDrawerOpen(false);
+      }
+    }
+    touchStartXRef.current = null;
+  };
+
+  // Auto-detect question intent and select optimal working mode and response style
+  const detectQuestionIntent = (text: string) => {
+    const lower = text.toLowerCase().trim();
+
+    // 1. Working Mode Detection (Category 1)
+    let autoMode: 'general' | 'learn' | 'analyze' | 'developer' = 'general';
+    
+    const isAnalyze = 
+      lower.includes('source code') || lower.includes('codebase') || lower.includes('file path') ||
+      lower.includes('line number') || lower.includes('server.ts') || lower.includes('app.tsx') ||
+      lower.includes('component') || lower.includes('folder structure') || lower.includes('internal code') ||
+      lower.includes('div selector') || lower.includes('inspect code') || lower.includes('code dikhao') ||
+      lower.includes('kaha likha') || lower.includes('file me kya') || lower.includes('code inspect');
+
+    const isDeveloper =
+      lower.includes('code likho') || lower.includes('write code') || lower.includes('function banao') ||
+      lower.includes('api banao') || lower.includes('feature add') || lower.includes('bug fix') ||
+      lower.includes('fix bug') || lower.includes('optimize code') || lower.includes('refactor') ||
+      lower.includes('developer mode') || lower.includes('script likho') || lower.includes('program banao') ||
+      lower.includes('create a function') || lower.includes('build a');
+
+    const isLearn =
+      lower.includes('sikhao') || lower.includes('padhao') || lower.includes('kya hota') ||
+      lower.includes('what is') || lower.includes('explain') || lower.includes('samjhao') ||
+      lower.includes('tutorial') || lower.includes('difference between') || lower.includes('antar') ||
+      lower.includes('notes') || lower.includes('definition') || lower.includes('kaise kaam') ||
+      lower.includes('step by step') || lower.includes('html') || lower.includes('css') ||
+      lower.includes('javascript') || lower.includes('react') || lower.includes('python') ||
+      lower.includes('java') || lower.includes('dsa') || lower.includes('dbms') ||
+      lower.includes('oops') || lower.includes('sql') || lower.includes('c language') ||
+      lower.includes('interview') || lower.includes('viva') || lower.includes('tell me about');
+
+    if (isAnalyze) autoMode = 'analyze';
+    else if (isDeveloper) autoMode = 'developer';
+    else if (isLearn) autoMode = 'learn';
+
+    // 2. Response Style / Speed Level Detection (Category 2)
+    const isPro =
+      lower.includes('detailed') || lower.includes('detail') || lower.includes('bistar se') || lower.includes('bistar') ||
+      lower.includes('deep') || lower.includes('in depth') || lower.includes('in-depth') ||
+      lower.includes('full notes') || lower.includes('12 number') || lower.includes('10 number') ||
+      lower.includes('pura samjhao') || lower.includes('poora samjhao') || lower.includes('diagram ke sath') ||
+      lower.includes('example ke sath') || lower.includes('acche se') || lower.includes('achhe se') ||
+      lower.includes('aacha se') || lower.includes('topper') || lower.includes('comprehensive') ||
+      lower.includes('12 marks') || lower.includes('16 marks');
+
+    const isFast =
+      lower.includes('short') || lower.includes('chhota') || lower.includes('ek line') ||
+      lower.includes('2 number') || lower.includes('2 marks') || lower.includes('in brief') ||
+      lower.includes('sirf definition') || lower.includes('quick answer');
+
+    let autoSpeed: 'flash' | 'lite' | 'pro' = 'lite';
+    let autoHighThinking = false;
+    if (isPro) {
+      autoSpeed = 'pro';
+      autoHighThinking = true;
+    } else if (isFast) {
+      autoSpeed = 'flash';
+      autoHighThinking = false;
+    }
+
+    // 0. Tab Intent Detection — only jump to a dedicated tool tab for direct action commands, not informational questions
+    const isInformationalQuestion =
+      lower.startsWith('what is') || lower.startsWith('how to') || lower.startsWith('explain') ||
+      lower.includes('kya hota') || lower.includes('kya hai') || lower.includes('kaise kaam');
+
+    let autoTab: 'chat' | 'nearby' | 'grounding' | 'image' | 'music' | 'video' | 'media' = 'chat';
+    if (!isInformationalQuestion) {
+      if (lower.includes('pass me mechanic') || lower.includes('paas me hospital') || lower.includes('paas me petrol') || lower.includes('find nearby')) {
+        autoTab = 'nearby';
+      } else if (lower.startsWith('generate image') || lower.startsWith('create image') || lower.startsWith('draw image') || lower.includes('photo banao') || lower.includes('image banao') || lower.includes('tasveer banao')) {
+        autoTab = 'image';
+      } else if (lower.startsWith('create music') || lower.startsWith('generate music') || lower.includes('music banao') || lower.includes('song banao')) {
+        autoTab = 'music';
+      } else if (lower.startsWith('generate video') || lower.startsWith('create video') || lower.includes('video banao')) {
+        autoTab = 'video';
+      }
+    }
+
+    return { autoMode, autoSpeed, autoHighThinking, autoTab };
+  };
+
   const [chatFontSize, setChatFontSize] = useState<'normal' | 'large' | 'xl'>('large');
   const [isMobileDevice, setIsMobileDevice] = useState(false);
   const [isFullScreen, setIsFullScreen] = useState(false);
@@ -69,6 +294,7 @@ export const VyronAssistantModal: React.FC<VyronAssistantModalProps> = React.mem
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const isUserScrolledUpRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const lastScrollTopRef = useRef<number>(0);
 
   // Check if device is mobile / touch screen and track Visual Viewport
   useEffect(() => {
@@ -77,33 +303,51 @@ export const VyronAssistantModal: React.FC<VyronAssistantModalProps> = React.mem
       const isMobileUA = /android|iphone|ipad|ipod|blackberry|iemobile|opera mini|mobile/i.test(userAgent);
       const isSmallScreen = typeof window !== 'undefined' ? window.innerWidth <= 768 : false;
       const hasTouch = typeof window !== 'undefined' ? ('ontouchstart' in window || navigator.maxTouchPoints > 0) : false;
-      const isMobile = isMobileUA || (isSmallScreen && hasTouch);
-      setIsMobileDevice(isMobile);
-      if (isMobile) {
+      const isPhone = (isMobileUA && !/iPad/i.test(navigator.userAgent || '')) || (isSmallScreen && hasTouch);
+      setIsMobileDevice(isPhone);
+      if (isPhone) {
         setIsFullScreen(true);
       }
     };
     checkIsMobile();
 
-    const updateVisualViewport = () => {
-      if (typeof window !== 'undefined' && window.visualViewport) {
-        setViewportHeight(window.visualViewport.height);
-        setViewportOffsetTop(window.visualViewport.offsetTop);
-      } else if (typeof window !== 'undefined') {
-        setViewportHeight(window.innerHeight);
-        setViewportOffsetTop(0);
-      }
+    // Prevent underlying page from scrolling behind the open assistant on mobile, iPad & TV
+    const prevBodyOverflow = document.body.style.overflow;
+    if (isOpen) {
+      document.body.style.overflow = 'hidden';
+    }
+
+    let rafId: number | null = null;
+    const applyVisualViewport = () => {
+      rafId = null;
+      const nextHeight =
+        typeof window !== 'undefined' && window.visualViewport
+          ? Math.round(window.visualViewport.height)
+          : window.innerHeight;
+      const nextOffset =
+        typeof window !== 'undefined' && window.visualViewport
+          ? Math.round(window.visualViewport.offsetTop)
+          : 0;
+      setViewportHeight((prev) => (prev !== null && Math.abs(prev - nextHeight) < 2 ? prev : nextHeight));
+      setViewportOffsetTop((prev) => (Math.abs(prev - nextOffset) < 2 ? prev : nextOffset));
     };
 
-    updateVisualViewport();
+    const updateVisualViewport = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(applyVisualViewport);
+    };
+
+    applyVisualViewport();
 
     if (typeof window !== 'undefined' && window.visualViewport) {
-      window.visualViewport.addEventListener('resize', updateVisualViewport);
-      window.visualViewport.addEventListener('scroll', updateVisualViewport);
+      window.visualViewport.addEventListener('resize', updateVisualViewport, { passive: true });
+      window.visualViewport.addEventListener('scroll', updateVisualViewport, { passive: true });
     }
-    window.addEventListener('resize', updateVisualViewport);
+    window.addEventListener('resize', updateVisualViewport, { passive: true });
 
     return () => {
+      document.body.style.overflow = prevBodyOverflow;
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       if (typeof window !== 'undefined' && window.visualViewport) {
         window.visualViewport.removeEventListener('resize', updateVisualViewport);
         window.visualViewport.removeEventListener('scroll', updateVisualViewport);
@@ -414,115 +658,151 @@ export const VyronAssistantModal: React.FC<VyronAssistantModalProps> = React.mem
     const abortController = new AbortController();
     abortControllerRef.current = abortController;
 
+    let effectiveMode = vyronWorkingMode;
+    let effectiveSpeed = chatSpeedModel;
+    let effectiveThinking = useHighThinking;
+
+    if (isAutoMode) {
+      const detected = detectQuestionIntent(textToSubmit);
+      if (detected.autoTab !== 'chat') {
+        if (detected.autoTab === 'image') setImagePrompt(textToSubmit);
+        if (detected.autoTab === 'music') setMusicPrompt(textToSubmit);
+        if (detected.autoTab === 'video') setVideoPrompt(textToSubmit);
+        setMessages(prev => [
+          ...prev,
+          {
+            id: responseId,
+            role: 'model',
+            text: `Opened **${detected.autoTab.toUpperCase()}** tab with your prompt ready.`,
+            isStreaming: false,
+          },
+        ]);
+        setActiveTab(detected.autoTab);
+        setLoading(false);
+        return;
+      }
+      effectiveMode = detected.autoMode;
+      effectiveSpeed = detected.autoSpeed;
+      effectiveThinking = detected.autoHighThinking;
+      setVyronWorkingMode(effectiveMode);
+      setChatSpeedModel(effectiveSpeed);
+      setUseHighThinking(effectiveThinking);
+    }
+
+    const cleanHistory = messages
+      .filter(m => !m.isStreaming && typeof m.text === 'string' && m.text.trim().length > 0 && !(m.role === 'model' && m.text.trim().startsWith('⚠️')))
+      .map(m => ({ role: m.role, text: m.text }));
+
+    const modelName = effectiveSpeed === 'flash' && !effectiveThinking
+      ? 'gemini-3.5-flash-lite'
+      : 'gemini-4-hydrogen';
+
+    const adminToken = getAdminToken();
+    const requestHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (adminToken) {
+      requestHeaders['Authorization'] = `Bearer ${adminToken}`;
+    }
+
+    const requestPayload = JSON.stringify({
+      message: textToSubmit,
+      history: cleanHistory,
+      model: modelName,
+      enableHighThinking: effectiveThinking,
+      answerMode: effectiveSpeed,
+      vyronAiMode: effectiveMode !== 'general' ? effectiveMode : undefined,
+      founderProfile: getFounderProfile(),
+    });
+
     try {
-      const history = messages.map(m => ({ role: m.role, text: m.text }));
-
-      let modelName = "gemini-3.1-flash-lite";
-      if (useHighThinking) modelName = "gemini-3.1-pro-preview";
-      else if (chatSpeedModel === "pro") modelName = "gemini-3.8-flash";
-
       // Initialize empty model message for live streaming
       setMessages(prev => [...prev, { id: responseId, role: 'model', text: '', isStreaming: true }]);
-
-      const adminToken = getAdminToken();
-      const requestHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (adminToken) {
-        requestHeaders['Authorization'] = `Bearer ${adminToken}`;
-      }
 
       const res = await fetch('/api/ai/chat-stream', {
         method: 'POST',
         headers: requestHeaders,
         signal: abortController.signal,
-        body: JSON.stringify({
-          message: textToSubmit,
-          history,
-          model: modelName,
-          enableHighThinking: useHighThinking,
-          answerMode: chatSpeedModel,
-          vyronAiMode: vyronWorkingMode !== 'general' ? vyronWorkingMode : undefined,
-          founderProfile: getFounderProfile(),
-        })
+        body: requestPayload,
       });
 
       if (!res.ok || !res.body) {
-        throw new Error(`HTTP error ${res.status}`);
+        const errPayload = await res.json().catch(() => null);
+        throw new Error(errPayload?.error || `HTTP error ${res.status}`);
       }
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let accumulatedText = '';
+      let streamError: string | null = null;
       let buffer = '';
+
+      const processSseBlock = (block: string) => {
+        const dataLines = block
+          .split(/\r?\n/)
+          .map(l => l.trim())
+          .filter(l => l.startsWith('data:'))
+          .map(l => l.slice(5).trim());
+        if (dataLines.length === 0) return;
+
+        try {
+          const data = JSON.parse(dataLines.join('\n'));
+          if (data.text) {
+            accumulatedText += data.text;
+            setMessages(prev => prev.map(m => m.id === responseId ? { ...m, text: accumulatedText, isStreaming: true } : m));
+          }
+          if (data.error) {
+            streamError = String(data.error);
+          }
+          if (data.done) {
+            setMessages(prev => prev.map(m => m.id === responseId ? { ...m, isStreaming: false } : m));
+          }
+        } catch {
+          // Ignore malformed partial SSE frames
+        }
+      };
 
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
 
         buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n\n');
-        buffer = lines.pop() || '';
-
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (trimmed.startsWith('data: ')) {
-            try {
-              const data = JSON.parse(trimmed.slice(6));
-              if (data.text) {
-                accumulatedText += data.text;
-                setMessages(prev => prev.map(m => m.id === responseId ? { ...m, text: accumulatedText, isStreaming: true } : m));
-              }
-              if (data.done) {
-                setMessages(prev => prev.map(m => m.id === responseId ? { ...m, isStreaming: false } : m));
-              }
-              if (data.error) {
-                accumulatedText = `⚠️ ${data.error}`;
-                setMessages(prev => prev.map(m => m.id === responseId ? { ...m, text: accumulatedText, isStreaming: false } : m));
-              }
-            } catch {
-              // Ignore partial JSON parse errors
-            }
-          }
+        const blocks = buffer.split(/\r?\n\r?\n/);
+        buffer = blocks.pop() || '';
+        for (const block of blocks) {
+          processSseBlock(block);
         }
       }
 
-      setMessages(prev => prev.map(m => m.id === responseId ? { ...m, isStreaming: false } : m));
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        processSseBlock(buffer);
+      }
+
+      if (streamError && !accumulatedText.trim()) {
+        setMessages(prev => prev.map(m => m.id === responseId ? { ...m, text: `⚠️ ${streamError}`, isStreaming: false } : m));
+      } else if (!accumulatedText.trim()) {
+        throw new Error('Empty streaming response');
+      } else {
+        setMessages(prev => prev.map(m => m.id === responseId ? { ...m, text: accumulatedText, isStreaming: false } : m));
+      }
     } catch (err: any) {
       if (err.name === 'AbortError') return;
       console.warn('Streaming failed, attempting fallback to static endpoint:', err.message);
-      
-      // Fallback to static endpoint
+
       try {
-        const history = messages.map(m => ({ role: m.role, text: m.text }));
-        let modelName = "gemini-3.1-flash-lite";
-        if (useHighThinking) modelName = "gemini-3.1-pro-preview";
-        else if (chatSpeedModel === "pro") modelName = "gemini-3.8-flash";
-
-        const adminToken = getAdminToken();
-        const fallbackHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (adminToken) {
-          fallbackHeaders['Authorization'] = `Bearer ${adminToken}`;
-        }
-
         const res = await fetch('/api/ai/chat', {
           method: 'POST',
-          headers: fallbackHeaders,
-          body: JSON.stringify({
-            message: textToSubmit,
-            history,
-            model: modelName,
-            enableHighThinking: useHighThinking,
-            answerMode: chatSpeedModel,
-            vyronAiMode: vyronWorkingMode !== 'general' ? vyronWorkingMode : undefined,
-            founderProfile: getFounderProfile(),
-          })
+          headers: requestHeaders,
+          signal: abortController.signal,
+          body: requestPayload,
         });
-        const data = await res.json();
-        if (data.result) {
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.result && String(data.result).trim()) {
           setMessages(prev => prev.map(m => m.id === responseId ? { ...m, text: data.result, isStreaming: false } : m));
         } else {
-          setMessages(prev => prev.map(m => m.id === responseId ? { ...m, text: `⚠️ ${data.error || 'Request failed'}`, isStreaming: false } : m));
+          setMessages(prev => prev.map(m => m.id === responseId ? { ...m, text: `⚠️ ${data.error || err.message || 'Request failed'}`, isStreaming: false } : m));
         }
       } catch (fallbackErr: any) {
+        if (fallbackErr.name === 'AbortError') return;
         setMessages(prev => prev.map(m => m.id === responseId ? { ...m, text: `⚠️ Connection error: ${fallbackErr.message || 'Please check your connection and try again.'}`, isStreaming: false } : m));
       }
     } finally {
@@ -767,8 +1047,308 @@ export const VyronAssistantModal: React.FC<VyronAssistantModalProps> = React.mem
     }
   };
 
+  const renderSidebarContent = (isMobileDrawer: boolean) => (
+    <div className="w-full h-full flex flex-col bg-slate-50/95 dark:bg-[#0f172a]/95 border-r border-slate-200/80 dark:border-slate-800/80 text-slate-900 dark:text-slate-100 select-none overflow-hidden font-sans">
+      {/* 1. Header / Branding */}
+      <div className="p-3 border-b border-slate-200/70 dark:border-slate-800/70 flex items-center justify-between shrink-0 bg-slate-100/50 dark:bg-slate-900/40">
+        <div className="flex items-center gap-2.5 min-w-0">
+          {/* Brand Logo / Avatar in Sidebar */}
+          <div className="relative group/sideavatar shrink-0">
+            <div 
+              className="w-7 h-7 rounded-lg p-[1.5px] shadow-2xs flex items-center justify-center shrink-0 overflow-hidden"
+              style={{
+                background: 'linear-gradient(125deg, #2563eb, #ec4899, #f59e0b)',
+              }}
+            >
+              <div className="w-full h-full bg-white dark:bg-slate-900 rounded-[6.5px] flex items-center justify-center overflow-hidden">
+                {vyronAvatarUrl ? (
+                  <img
+                    src={vyronAvatarUrl}
+                    alt="Vyron AI Avatar"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <span className="font-black text-xs bg-gradient-to-r from-blue-600 to-pink-600 dark:from-cyan-400 dark:to-pink-400 bg-clip-text text-transparent">
+                    V
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* 🔒 ADMIN ONLY: Small Edit Camera Icon (Only visible when admin is logged in!) */}
+            {isEffectiveAdmin && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIsPhotoPickerOpen(true);
+                }}
+                title="Vyron AI Photo बदलें (Admin Only)"
+                className="absolute -bottom-1 -right-1 w-3.5 h-3.5 rounded-full bg-amber-500 hover:bg-amber-600 text-slate-950 flex items-center justify-center shadow-xs border border-white dark:border-slate-900 cursor-pointer z-20 transition-transform active:scale-95"
+              >
+                <Camera className="w-2 h-2 stroke-[2.5]" />
+              </button>
+            )}
+          </div>
+          <div className="min-w-0">
+            <h4 className="font-bold text-xs tracking-tight text-slate-900 dark:text-white flex items-center gap-1.5 truncate">
+              <span>Vyron AI</span>
+              <span className="text-[9px] font-semibold px-1.5 py-0.2 rounded-md bg-purple-100 dark:bg-purple-950/80 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 shrink-0">
+                Teacher
+              </span>
+            </h4>
+            <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">Navigation & Tools</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            if (isMobileDrawer) {
+              setIsLeftDrawerOpen(false);
+            } else {
+              setIsDesktopSidebarOpen(false);
+            }
+          }}
+          title="Collapse sidebar"
+          className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+        >
+          <PanelLeftClose className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* 2. ChatGPT-style "+ New Chat" Action Button */}
+      <div className="p-3 pb-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            setMessages([]);
+            setActiveTab('chat');
+            if (isMobileDrawer) setIsLeftDrawerOpen(false);
+          }}
+          className="w-full py-2.5 px-3 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700/80 text-slate-800 dark:text-slate-100 border border-slate-200/90 dark:border-slate-700/80 font-semibold text-xs flex items-center justify-between shadow-2xs hover:shadow-xs transition-all cursor-pointer group"
+        >
+          <span className="flex items-center gap-2">
+            <Plus className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400 group-hover:rotate-90 transition-transform duration-200" />
+            <span>New Chat</span>
+          </span>
+          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-900/60 text-slate-500 dark:text-slate-400 border border-slate-200/60 dark:border-slate-800">
+            Reset
+          </span>
+        </button>
+      </div>
+
+      {/* 3. Scrollable Navigation Body */}
+      <div className="flex-1 overflow-y-auto px-3 py-2 space-y-4 scrollbar-thin scrollbar-thumb-slate-300 dark:scrollbar-thumb-slate-700">
+        {/* CATEGORY 1: 🛠️ AI Tools & Features (All 7 Tabs) */}
+        <div>
+          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 px-2 mb-1.5 flex items-center justify-between">
+            <span>Category 1 • AI Tools</span>
+            <span className="text-[9px] font-mono opacity-80">7 Tools</span>
+          </div>
+          <div className="space-y-1">
+            {[
+              { id: 'chat', label: 'VyronAI Chat', icon: <Sparkles className="w-3.5 h-3.5 text-purple-500 dark:text-cyan-400" /> },
+              { id: 'nearby', label: 'Nearby Services', icon: <Wrench className="w-3.5 h-3.5 text-amber-500" /> },
+              { id: 'grounding', label: 'Search & Maps', icon: <Search className="w-3.5 h-3.5 text-blue-500" /> },
+              { id: 'image', label: 'Image Studio', icon: <ImageIcon className="w-3.5 h-3.5 text-emerald-500" /> },
+              { id: 'music', label: 'Music AI', icon: <Music className="w-3.5 h-3.5 text-rose-500" /> },
+              { id: 'video', label: 'Veo 3 Video', icon: <Film className="w-3.5 h-3.5 text-cyan-500" /> },
+              { id: 'media', label: 'Vision & Speech', icon: <Brain className="w-3.5 h-3.5 text-indigo-500" /> },
+            ].map((tab) => {
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(tab.id as any);
+                    if (tab.id === 'nearby' && nearbyResults.length === 0) {
+                      handleFetchNearby('mechanic', nearbyArea);
+                    }
+                    if (isMobileDrawer) setIsLeftDrawerOpen(false);
+                  }}
+                  className={`w-full py-2 px-2.5 rounded-xl text-left font-medium text-xs flex items-center justify-between transition-all cursor-pointer ${
+                    isActive
+                      ? 'bg-slate-200/90 dark:bg-slate-800 text-slate-950 dark:text-white font-semibold shadow-2xs border border-slate-300/80 dark:border-slate-700/80'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/40 border border-transparent'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 truncate">
+                    <span className={`p-1 rounded-md shrink-0 ${
+                      isActive 
+                        ? 'bg-white dark:bg-slate-700 shadow-2xs text-blue-600 dark:text-cyan-400' 
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}>
+                      {tab.icon}
+                    </span>
+                    <span className="truncate">{tab.label}</span>
+                  </div>
+                  {isActive && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-blue-600 dark:bg-cyan-400 shrink-0" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* CATEGORY 2: ⚙️ AI Modes & Speed */}
+        <div>
+          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 px-2 mb-1.5 flex items-center justify-between">
+            <span>Category 2 • Modes & Depth</span>
+            <button
+              type="button"
+              onClick={() => setIsAutoMode(!isAutoMode)}
+              className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full transition-all cursor-pointer ${
+                isAutoMode
+                  ? 'bg-purple-100 dark:bg-purple-950/80 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800'
+                  : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              {isAutoMode ? '⚡ Auto ON' : '🎯 Manual'}
+            </button>
+          </div>
+
+          <div className="p-2.5 rounded-xl bg-white/80 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800/80 space-y-2.5 shadow-2xs">
+            {/* Sub-section 1: Working Mode */}
+            <div>
+              <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1 flex items-center justify-between">
+                <span>Working Mode:</span>
+                <span className="text-blue-600 dark:text-cyan-400 font-bold capitalize text-[10px]">{vyronWorkingMode}</span>
+              </div>
+              <div className="grid grid-cols-2 gap-1 text-[11px]">
+                {[
+                  { id: 'general', label: '💬 General' },
+                  { id: 'learn', label: '🎓 Learn' },
+                  { id: 'analyze', label: '🔍 Analyze' },
+                  { id: 'developer', label: '🛠️ Dev' },
+                ].map((m) => {
+                  const isSelected = vyronWorkingMode === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        setVyronWorkingMode(m.id as any);
+                        setIsAutoMode(false);
+                      }}
+                      className={`py-1.5 px-2 rounded-lg text-center font-medium transition-all cursor-pointer text-[11px] ${
+                        isSelected
+                          ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-bold shadow-2xs'
+                          : 'bg-slate-100/80 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Sub-section 2: Answer Depth */}
+            <div>
+              <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1 flex items-center justify-between">
+                <span>Response Depth:</span>
+                <span className="text-pink-600 dark:text-pink-400 font-bold text-[10px]">
+                  {chatSpeedModel === 'pro' || useHighThinking ? 'Pro (12M)' : chatSpeedModel === 'lite' ? 'Lite (6M)' : 'Fast (2M)'}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1 text-[11px]">
+                {[
+                  { id: 'flash', label: '⚡ Fast', desc: '2 Marks' },
+                  { id: 'lite', label: '🍃 Lite', desc: '6 Marks' },
+                  { id: 'pro', label: '🧠 Pro', desc: '12 Marks' },
+                ].map((s) => {
+                  const isSelected =
+                    (s.id === 'pro' && (chatSpeedModel === 'pro' || useHighThinking)) ||
+                    (s.id !== 'pro' && chatSpeedModel === s.id && !useHighThinking);
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => {
+                        if (s.id === 'pro') {
+                          setChatSpeedModel('pro');
+                          setUseHighThinking(true);
+                        } else {
+                          setChatSpeedModel(s.id as any);
+                          setUseHighThinking(false);
+                        }
+                        setIsAutoMode(false);
+                      }}
+                      className={`py-1.5 px-1 rounded-lg text-center font-medium transition-all cursor-pointer ${
+                        isSelected
+                          ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-bold shadow-2xs'
+                          : 'bg-slate-100/80 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      <div className="text-[10px] font-bold">{s.label}</div>
+                      <div className="text-[8px] opacity-75 font-normal">{s.desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Sub-section 3: Font Size */}
+            <div>
+              <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1 flex items-center justify-between">
+                <span>Reading Font (फॉन्ट):</span>
+                <span className="text-purple-600 dark:text-purple-400 font-bold uppercase text-[10px]">{chatFontSize}</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1 text-[11px]">
+                {[
+                  { id: 'normal', label: 'A', desc: 'Standard' },
+                  { id: 'large', label: 'A+', desc: 'Large' },
+                  { id: 'xl', label: 'A++', desc: 'Extra' },
+                ].map((f) => {
+                  const isSelected = chatFontSize === f.id;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setChatFontSize(f.id as any)}
+                      className={`py-1.5 px-1 rounded-lg text-center font-bold transition-all cursor-pointer ${
+                        isSelected
+                          ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-2xs'
+                          : 'bg-slate-100/80 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      <div className="text-[11px] font-black">{f.label}</div>
+                      <div className="text-[8px] opacity-75 font-normal">{f.desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 4. ChatGPT-style Footer Profile / Founder Card */}
+      <div className="p-2.5 border-t border-slate-200/80 dark:border-slate-800/80 bg-white/50 dark:bg-slate-950/50 shrink-0">
+        <div className="flex items-center justify-between p-1.5 rounded-xl hover:bg-slate-100/80 dark:hover:bg-slate-800/60 transition-colors">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 rounded-full bg-gradient-to-tr from-blue-600 to-purple-600 text-white font-bold text-[10px] flex items-center justify-center shrink-0 shadow-2xs">
+              VY
+            </div>
+            <div className="min-w-0">
+              <h5 className="font-bold text-xs text-slate-900 dark:text-white truncate">Vishal Yadav</h5>
+              <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">@mr_vishal372</p>
+            </div>
+          </div>
+          <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-400 border border-blue-200/60 dark:border-blue-900 shrink-0">
+            Founder
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+
   return (
     <div 
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
       style={{
         touchAction: 'pan-y',
         height: viewportHeight ? `${viewportHeight}px` : '100dvh',
@@ -783,337 +1363,223 @@ export const VyronAssistantModal: React.FC<VyronAssistantModalProps> = React.mem
         className={`w-full h-full flex flex-col overflow-hidden relative transition-all duration-300 ${
           isFullScreen 
             ? 'max-w-full rounded-none border-0' 
-            : 'max-w-4xl max-h-[94vh] sm:rounded-3xl p-[1px] shadow-2xl shadow-purple-950/20 dark:shadow-black/60'
+            : isDesktopSidebarOpen
+            ? 'max-w-5xl xl:max-w-6xl 2xl:max-w-7xl w-full max-h-[94dvh] sm:rounded-3xl p-[1.5px] shadow-2xl shadow-purple-950/25 dark:shadow-black/70'
+            : 'max-w-4xl 2xl:max-w-5xl w-full max-h-[94dvh] sm:rounded-3xl p-[1.5px] shadow-2xl shadow-purple-950/25 dark:shadow-black/70'
         }`}
         style={!isFullScreen ? {
-          background: 'linear-gradient(135deg, rgba(37,99,235,0.4) 0%, rgba(236,72,153,0.3) 50%, rgba(245,158,11,0.3) 100%)',
+          background: 'linear-gradient(135deg, rgba(37,99,235,0.55) 0%, rgba(236,72,153,0.48) 38%, rgba(16,185,129,0.42) 72%, rgba(245,158,11,0.5) 100%)',
         } : undefined}
       >
-        <div className={`w-full h-full bg-white/95 dark:bg-slate-900/95 text-slate-900 dark:text-slate-100 flex flex-col overflow-hidden relative backdrop-blur-2xl ${
+        <div className={`w-full h-full bg-white/88 dark:bg-[#050816]/90 text-slate-900 dark:text-slate-100 flex overflow-hidden relative backdrop-blur-2xl ${
           !isFullScreen ? 'sm:rounded-[23px]' : ''
         }`}>
-        
-        {/* Main Header with App-matching Background, Title & Tabs */}
-        <div className="flex flex-col p-2.5 sm:p-4 border-b border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl z-10 shrink-0 space-y-2.5 max-w-full overflow-hidden relative">
-          {/* Static Rainbow Top Edge Sheen */}
-          <div 
-            className="absolute top-0 inset-x-0 h-[2px] pointer-events-none"
-            style={{
-              background: 'linear-gradient(90deg, #2563eb, #ec4899, #facc15, #10b981, #f97316, #3b82f6)',
-            }}
-          />
+          {/* Ultra Pro Max Iridescent Liquid-Glass Colorful Bubbles Layer */}
+          <div className="vyron-bubble-stage" aria-hidden="true">
+            <span className="vyron-aura-orb vyron-aura-1" />
+            <span className="vyron-aura-orb vyron-aura-2" />
+            <span className="vyron-aura-orb vyron-aura-3" />
+            <span className="vyron-aura-orb vyron-aura-4" />
+            <span className="vyron-glass-bubble vyron-b1" />
+            <span className="vyron-glass-bubble vyron-b2" />
+            <span className="vyron-glass-bubble vyron-b3" />
+            <span className="vyron-glass-bubble vyron-b4" />
+            <span className="vyron-glass-bubble vyron-b5" />
+            <span className="vyron-glass-bubble vyron-b6" />
+            <span className="vyron-glass-bubble vyron-b7" />
+            <span className="vyron-glass-bubble vyron-b8" />
+            <span className="vyron-glass-bubble vyron-b9" />
+            <span className="vyron-glass-bubble vyron-b10" />
+            <span className="vyron-glass-bubble vyron-b11" />
+            <span className="vyron-glass-bubble vyron-b12" />
+            <span className="vyron-glass-bubble vyron-b13" />
+            <span className="vyron-glass-bubble vyron-b14" />
+            <span className="vyron-glass-bubble vyron-b15" />
+            <span className="vyron-glass-bubble vyron-b16" />
+            <span className="vyron-glass-bubble vyron-b17" />
+            <span className="vyron-glass-bubble vyron-b18" />
+          </div>
 
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              {/* Futuristic V Icon */}
+          {/* DESKTOP FULL-HEIGHT LEFT SIDEBAR (ChatGPT Style) */}
+          <aside
+            className={`hidden md:flex flex-col shrink-0 border-r border-slate-200/70 dark:border-white/12 bg-white/52 dark:bg-[#090f1f]/56 backdrop-blur-xl transition-all duration-300 ease-in-out select-none overflow-hidden h-full z-20 ${
+              isDesktopSidebarOpen ? 'w-60 lg:w-72 2xl:w-80 opacity-100' : 'w-0 opacity-0 pointer-events-none border-r-0'
+            }`}
+          >
+            {renderSidebarContent(false)}
+          </aside>
+
+          {/* MAIN RIGHT PANEL (Content & Header) */}
+          <div className="flex-1 flex flex-col overflow-hidden min-w-0 relative h-full z-10">
+            {/* Main Header with App-matching Background, Title & Tabs */}
+            <div className="flex flex-col p-2.5 sm:p-4 border-b border-slate-200/70 dark:border-white/12 bg-white/52 dark:bg-slate-900/50 backdrop-blur-xl z-10 shrink-0 space-y-2.5 max-w-full overflow-hidden relative">
+              {/* Static Rainbow Top Edge Sheen */}
               <div 
-                className="relative w-9 h-9 sm:w-11 sm:h-11 rounded-2xl p-[2px] shadow-md flex items-center justify-center shrink-0"
+                className="absolute top-0 inset-x-0 h-[2px] pointer-events-none"
                 style={{
-                  background: 'linear-gradient(125deg, #2563eb, #ec4899, #facc15, #10b981, #f97316)',
+                  background: 'linear-gradient(90deg, #2563eb, #ec4899, #facc15, #10b981, #f97316, #3b82f6)',
                 }}
-              >
-                <div className="w-full h-full bg-white dark:bg-slate-900 rounded-[14px] flex items-center justify-center relative overflow-hidden">
-                  <span className="font-black text-lg sm:text-xl bg-gradient-to-r from-blue-600 via-purple-600 to-pink-600 dark:from-cyan-400 dark:via-white dark:to-pink-400 bg-clip-text text-transparent tracking-tighter drop-shadow-xs z-10">
-                    V
-                  </span>
-                  <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-cyan-400 border border-white/80" />
-                </div>
-              </div>
+              />
 
-              <div className="min-w-0">
-                <h3 className="font-black text-slate-900 dark:text-white text-base sm:text-lg leading-tight flex items-center gap-1.5 sm:gap-2">
-                  <span className="tracking-tight flex items-center gap-1">
-                    <span 
-                      className="bg-clip-text text-transparent font-black"
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {/* Futuristic V Icon / Custom Vyron AI Avatar */}
+                  <div className="relative group/headeravatar shrink-0">
+                    <div 
+                      className="relative w-9 h-9 sm:w-11 sm:h-11 rounded-2xl p-[2px] shadow-md flex items-center justify-center shrink-0 overflow-hidden"
                       style={{
-                        backgroundImage: 'linear-gradient(125deg, #2563eb 0%, #ec4899 40%, #f59e0b 80%)',
+                        background: 'linear-gradient(125deg, #2563eb, #ec4899, #facc15, #10b981, #f97316)',
                       }}
                     >
-                      Vyron AI
-                    </span>
-                    <span className="text-slate-700 dark:text-slate-300 font-semibold text-xs sm:text-sm ml-1 hidden xs:inline">• Your Personal Teacher</span>
-                  </span>
-                  <span 
-                    className="text-[9px] sm:text-[10px] text-purple-700 dark:text-purple-300 font-extrabold px-2 py-0.5 rounded-full flex items-center gap-1 shrink-0 bg-purple-100 dark:bg-purple-950/60 border border-purple-200 dark:border-purple-800"
-                  >
-                    <Zap className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-amber-500 dark:text-amber-300 animate-bounce" />
-                    <span>Smart AI Tutor</span>
-                  </span>
-                </h3>
-                <p className="text-[10px] sm:text-xs text-slate-700 dark:text-slate-300 font-medium truncate">
-                  Vyron AI: Your Personal Teacher • Interactive Concept Mastery & Socratic Learning
-                </p>
-              </div>
-            </div>
+                      <div className="w-full h-full bg-white dark:bg-slate-900 rounded-[14px] flex items-center justify-center relative overflow-hidden">
+                        {vyronAvatarUrl ? (
+                          <img
+                            src={vyronAvatarUrl}
+                            alt="Vyron AI Avatar"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <>
+                            <span className="font-black text-lg sm:text-xl bg-gradient-to-r from-blue-600 via-purple-600 to-pink-600 dark:from-cyan-400 dark:via-white dark:to-pink-400 bg-clip-text text-transparent tracking-tighter drop-shadow-xs z-10">
+                              V
+                            </span>
+                            <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-cyan-400 border border-white/80" />
+                          </>
+                        )}
+                      </div>
+                    </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              <motion.button
-                type="button"
-                whileHover={{ scale: 1.1, rotate: 5 }}
-                whileTap={{ scale: 0.92 }}
-                onClick={() => setIsFullScreen(!isFullScreen)}
-                title={isFullScreen ? "Minimize view" : "Full Screen view"}
-                className="p-1.5 sm:p-2 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/5 dark:hover:bg-white/10 border border-slate-200 dark:border-white/10 transition-all cursor-pointer"
-              >
-                {isFullScreen ? <Minimize2 className="w-4 h-4 sm:w-4.5 sm:h-4.5" /> : <Maximize2 className="w-4 h-4 sm:w-4.5 sm:h-4.5" />}
-              </motion.button>
-              <motion.button
-                type="button"
-                whileHover={{ scale: 1.1, rotate: 90 }}
-                whileTap={{ scale: 0.92 }}
-                onClick={onClose}
-                title="Close AI Assistant"
-                className="p-1.5 sm:p-2 text-slate-700 dark:text-slate-300 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 rounded-xl bg-slate-100 hover:bg-rose-50 dark:bg-white/5 dark:hover:bg-rose-500/15 border border-slate-200 dark:border-white/10 transition-all cursor-pointer"
-              >
-                <X className="w-4 h-4 sm:w-5 sm:h-5" />
-              </motion.button>
-            </div>
-          </div>
+                    {/* 🔒 ADMIN ONLY: Camera button on Header Avatar (Only visible when admin is logged in!) */}
+                    {isEffectiveAdmin && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setIsPhotoPickerOpen(true);
+                        }}
+                        title="Vyron AI Photo बदलें (Admin Only)"
+                        className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-amber-500 hover:bg-amber-600 text-slate-950 flex items-center justify-center shadow-md border-2 border-white dark:border-slate-900 transition-transform active:scale-95 cursor-pointer z-20"
+                      >
+                        <Camera className="w-2.5 h-2.5 stroke-[2.5]" />
+                      </button>
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="font-black text-slate-900 dark:text-white text-base sm:text-lg leading-tight flex items-center gap-1.5 sm:gap-2">
+                      <span className="tracking-tight flex items-center gap-1">
+                        <span 
+                          className="bg-clip-text text-transparent font-black"
+                          style={{
+                            backgroundImage: 'linear-gradient(125deg, #2563eb 0%, #ec4899 40%, #f59e0b 80%)',
+                          }}
+                        >
+                          Vyron AI
+                        </span>
+                        <span className="text-slate-700 dark:text-slate-300 font-semibold text-xs sm:text-sm ml-1 hidden xs:inline">• Your Personal Teacher</span>
+                      </span>
+                      {activeTab !== 'chat' && (
+                        <span className="text-[10px] text-blue-700 dark:text-cyan-300 font-extrabold px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-950/80 border border-blue-200 dark:border-blue-800 shrink-0">
+                          {activeTab === 'nearby' && '🔧 Nearby Services'}
+                          {activeTab === 'grounding' && '🔍 Search & Maps'}
+                          {activeTab === 'image' && '🎨 Image Studio'}
+                          {activeTab === 'music' && '🎵 Music AI'}
+                          {activeTab === 'video' && '🎬 Veo 3 Video'}
+                          {activeTab === 'media' && '👁️ Vision & Speech'}
+                        </span>
+                      )}
+                      {activeTab === 'chat' && vyronWorkingMode !== 'general' && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100 dark:bg-purple-950/80 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 shrink-0">
+                          {vyronWorkingMode === 'learn' ? '🎓 Learn' : vyronWorkingMode === 'analyze' ? '🔍 Analyze' : '🛠️ Dev'}
+                        </span>
+                      )}
+                    </h3>
+                    <p className="text-[10px] sm:text-xs text-slate-700 dark:text-slate-300 font-medium truncate">
+                      Vyron AI: Your Personal Teacher • Interactive Concept Mastery & Socratic Learning
+                    </p>
+                  </div>
+                </div>
 
-          {/* AI Feature Navigation Bar */}
-          <div 
-            style={{ touchAction: 'pan-x' }}
-            className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none text-xs font-bold max-w-full select-none"
-          >
-            {[
-              { id: 'chat', label: 'VyronAI Chat', icon: <Sparkles className="w-3.5 h-3.5" /> },
-              { id: 'nearby', label: '🔧 Nearby Services', icon: <Wrench className="w-3.5 h-3.5" />, highlight: true },
-              { id: 'grounding', label: 'Search & Maps', icon: <Search className="w-3.5 h-3.5" /> },
-              { id: 'image', label: 'Image Studio', icon: <ImageIcon className="w-3.5 h-3.5" /> },
-              { id: 'music', label: 'Music AI', icon: <Music className="w-3.5 h-3.5" /> },
-              { id: 'video', label: 'Veo 3 Video', icon: <Film className="w-3.5 h-3.5" /> },
-              { id: 'media', label: 'Vision & Speech', icon: <Brain className="w-3.5 h-3.5" /> },
-            ].map((tab) => {
-              const isActive = activeTab === tab.id;
-              return (
-                <motion.button
-                  key={tab.id}
-                  type="button"
-                  whileHover={{ scale: 1.05 }}
-                  whileTap={{ scale: 0.94 }}
-                  transition={{ type: 'spring', stiffness: 400, damping: 22 }}
-                  onClick={() => {
-                    if (typeof window !== 'undefined' && navigator.vibrate) {
-                      try { navigator.vibrate(10); } catch {}
-                    }
-                    setActiveTab(tab.id as any);
-                    if (tab.id === 'nearby' && nearbyResults.length === 0) {
-                      handleFetchNearby('mechanic', nearbyArea);
-                    }
-                  }}
-                  className={`relative overflow-hidden px-3.5 py-1.5 rounded-xl whitespace-nowrap flex items-center gap-1.5 transition-all duration-200 cursor-pointer shrink-0 text-xs font-bold touch-manipulation ${
-                    isActive
-                      ? 'text-white shadow-md ring-1 ring-white/40'
-                      : tab.highlight
-                      ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-300/80 dark:border-amber-400/40 hover:bg-amber-100 dark:hover:bg-amber-500/25'
-                      : 'bg-slate-100 dark:bg-white/5 text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-white/10 hover:bg-slate-200 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                  style={isActive ? {
-                    background: 'linear-gradient(125deg, #2563eb 0%, #ec4899 45%, #f97316 100%)',
-                  } : undefined}
-                >
-                  {isActive && (
-                    <span className="absolute inset-x-0 top-0 h-[45%] rounded-t-xl bg-gradient-to-b from-white/35 via-white/10 to-transparent pointer-events-none" />
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {messages.length > 0 && activeTab === 'chat' && (
+                    <motion.button
+                      type="button"
+                      whileHover={{ scale: 1.05 }}
+                      whileTap={{ scale: 0.95 }}
+                      onClick={() => setMessages([])}
+                      title="New Chat (चैट रीसेट करें)"
+                      className="px-2.5 py-1.5 text-slate-700 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 rounded-xl bg-slate-100 hover:bg-rose-50 dark:bg-white/5 dark:hover:bg-rose-500/15 border border-slate-200 dark:border-white/10 transition-all cursor-pointer flex items-center gap-1 font-bold text-xs"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">New Chat</span>
+                    </motion.button>
                   )}
-                  <span className="relative z-10 flex items-center gap-1.5">
-                    {tab.icon}
-                    <span>{tab.label}</span>
-                  </span>
-                </motion.button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* TAB 1: VYRONAI CHAT */}
-        {activeTab === 'chat' && (
-          <div className="flex-1 flex flex-col overflow-hidden min-w-0 relative">
-            {/* Top Config Controls with App-matching Styling */}
-            <div className="px-3 sm:px-4 py-2 bg-slate-50/80 dark:bg-slate-950/40 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between text-xs gap-2 shrink-0 max-w-full overflow-hidden relative z-10">
-              <div className="flex items-center gap-2 shrink-0">
-                {messages.length > 0 && (
                   <motion.button
                     type="button"
                     whileHover={{ scale: 1.05 }}
                     whileTap={{ scale: 0.95 }}
-                    onClick={() => setMessages([])}
-                    title="Clear chat and return to home screen"
-                    className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-white/5 hover:bg-rose-50 dark:hover:bg-rose-500/15 text-slate-700 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 font-bold flex items-center gap-1.5 text-[11px] transition-colors cursor-pointer border border-slate-200 dark:border-white/10 hover:border-rose-300 dark:hover:border-rose-400/40 touch-manipulation"
+                    onClick={toggleSidebar}
+                    title="Toggle Vyron AI Sidebar (ChatGPT style)"
+                    className="px-2.5 py-1.5 sm:py-2 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/5 dark:hover:bg-white/10 border border-slate-200 dark:border-white/10 transition-all cursor-pointer flex items-center gap-1.5 font-bold text-xs shadow-xs"
                   >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>New Chat</span>
+                    <PanelLeft className="w-4 h-4 text-purple-600 dark:text-cyan-400" />
+                    <span className="hidden xs:inline">Sidebar</span>
                   </motion.button>
-                )}
-
-                {/* 3 Working Modes Switcher: General | 1. Learn | 2. Analyze | 3. Developer */}
-                <div className="flex items-center gap-1 bg-slate-200/70 dark:bg-white/5 p-1 rounded-xl font-bold text-[11px] max-w-full overflow-x-auto scrollbar-none shrink-0 border border-slate-300/70 dark:border-white/10">
-                  {[
-                    { id: 'general', label: '💬 General', title: 'General Vyron AI Chat' },
-                    { id: 'learn', label: '🎓 Learn', title: '1. Learn Mode: Teach HTML, CSS, Java, JS, React, TypeScript, Firebase step-by-step' },
-                    { id: 'analyze', label: '🔍 Analyze', title: '2. Analyze Mode: Deep inspect VYRON source code, files, elements, and line numbers' },
-                    { id: 'developer', label: '🛠️ Developer', title: '3. Developer Mode: Help build features, write code, fix bugs, and optimize code' },
-                  ].map((modeItem) => {
-                    const isActive = vyronWorkingMode === modeItem.id;
-                    return (
-                      <motion.button
-                        key={modeItem.id}
-                        type="button"
-                        whileHover={{ scale: 1.04 }}
-                        whileTap={{ scale: 0.96 }}
-                        onClick={() => setVyronWorkingMode(modeItem.id as any)}
-                        title={modeItem.title}
-                        className={`px-2.5 py-1 rounded-lg transition-all duration-150 cursor-pointer select-none whitespace-nowrap touch-manipulation font-bold flex items-center gap-1 ${
-                          isActive
-                            ? 'text-white shadow-md'
-                            : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-300/60 dark:hover:bg-white/10'
-                        }`}
-                        style={isActive ? {
-                          background: modeItem.id === 'learn'
-                            ? 'linear-gradient(125deg, #059669, #0284c7)'
-                            : modeItem.id === 'analyze'
-                            ? 'linear-gradient(125deg, #4f46e5, #7c3aed)'
-                            : modeItem.id === 'developer'
-                            ? 'linear-gradient(125deg, #db2777, #ea580c)'
-                            : 'linear-gradient(125deg, #2563eb, #ec4899, #facc15)',
-                        } : undefined}
-                      >
-                        <span>{modeItem.label}</span>
-                      </motion.button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Model Speed Switcher & Font Selector */}
-              <div className="flex items-center gap-2 shrink-0">
-                {/* Model Speed Switcher */}
-                <div className="flex items-center gap-1 bg-slate-200/70 dark:bg-white/5 p-1 rounded-xl font-semibold text-[11px] max-w-full overflow-x-auto scrollbar-none shrink-0 border border-slate-300/70 dark:border-white/10">
-                  {[
-                    { 
-                      id: 'flash', 
-                      label: '⚡ Fast', 
-                      title: '⚡ Fast Mode: 2 नंबर का सटीक उत्तर (जितना पूछा जाए सिर्फ उतना ही जवाब, जैसे What is C = केवल परिभाषा)',
-                      active: chatSpeedModel === 'flash' && !useHighThinking 
-                    },
-                    { 
-                      id: 'lite', 
-                      label: '🍃 Lite', 
-                      title: '🍃 Lite Mode: 4 से 6 नंबर का मीडियम नोट्स उत्तर (परिभाषा + सिंटैक्स + मुख्य 2-3 प्रकार/फीचर्स)',
-                      active: chatSpeedModel === 'lite' && !useHighThinking 
-                    },
-                    { 
-                      id: 'pro', 
-                      label: '🧠 Pro', 
-                      title: '🧠 Pro Thinking Mode: 12 नंबर का संपूर्ण विस्तृत टॉपर उत्तर (डायग्राम, पूरा कोड, तुलना व टिप्स)',
-                      active: chatSpeedModel === 'pro' || useHighThinking 
-                    },
-                  ].map((item) => (
-                    <motion.button
-                      key={item.id}
-                      type="button"
-                      whileHover={{ scale: 1.04 }}
-                      whileTap={{ scale: 0.96 }}
-                      onClick={() => {
-                        if (item.id === 'pro') {
-                          setChatSpeedModel('pro');
-                          setUseHighThinking(true);
-                        } else {
-                          setChatSpeedModel(item.id as any);
-                          setUseHighThinking(false);
-                        }
-                      }}
-                      title={item.title}
-                      className={`px-2.5 py-1 rounded-lg transition-all duration-150 cursor-pointer select-none whitespace-nowrap touch-manipulation font-bold flex items-center gap-1.5 ${
-                        item.active
-                          ? 'text-white shadow-md'
-                          : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-300/60 dark:hover:bg-white/10'
-                      }`}
-                      style={item.active ? {
-                        background: 'linear-gradient(125deg, #2563eb, #ec4899, #facc15)',
-                      } : undefined}
-                    >
-                      <span>{item.label}</span>
-                    </motion.button>
-                  ))}
-                </div>
-
-                {/* Font Size Selector (Mobile Distance Reading) */}
-                <div className="flex items-center gap-1 bg-slate-200/70 dark:bg-white/5 p-1 rounded-xl font-bold text-xs shrink-0 border border-slate-300/70 dark:border-white/10" title="फॉन्ट साइज़ (दूर से पढ़ने के लिए)">
-                  <span className="text-[10px] text-slate-700 dark:text-slate-300 px-1 font-semibold hidden sm:inline">
-                    फॉन्ट:
-                  </span>
-                  {[
-                    { id: 'normal', label: 'A', title: 'Normal Font Size' },
-                    { id: 'large', label: 'A+', title: 'Large Font (दूर से साफ पढ़ें)' },
-                    { id: 'xl', label: 'A++', title: 'Extra Large (बड़ा फॉन्ट)' },
-                  ].map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setChatFontSize(item.id as any)}
-                      title={item.title}
-                      className={`px-2 py-0.5 rounded-lg transition-all text-xs font-black cursor-pointer ${
-                        chatFontSize === item.id
-                          ? 'bg-purple-600 text-white shadow-xs'
-                          : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                      }`}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
+                  <motion.button
+                    type="button"
+                    whileHover={{ scale: 1.1, rotate: 5 }}
+                    whileTap={{ scale: 0.92 }}
+                    onClick={() => setIsFullScreen(!isFullScreen)}
+                    title={isFullScreen ? "Minimize view" : "Full Screen view"}
+                    className="p-1.5 sm:p-2 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/5 dark:hover:bg-white/10 border border-slate-200 dark:border-white/10 transition-all cursor-pointer"
+                  >
+                    {isFullScreen ? <Minimize2 className="w-4 h-4 sm:w-4.5 sm:h-4.5" /> : <Maximize2 className="w-4 h-4 sm:w-4.5 sm:h-4.5" />}
+                  </motion.button>
+                  <motion.button
+                    type="button"
+                    whileHover={{ scale: 1.1, rotate: 90 }}
+                    whileTap={{ scale: 0.92 }}
+                    onClick={onClose}
+                    title="Close AI Assistant"
+                    className="p-1.5 sm:p-2 text-slate-700 dark:text-slate-300 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 rounded-xl bg-slate-100 hover:bg-rose-50 dark:bg-white/5 dark:hover:bg-rose-500/15 border border-slate-200 dark:border-white/10 transition-all cursor-pointer"
+                  >
+                    <X className="w-4 h-4 sm:w-5 sm:h-5" />
+                  </motion.button>
                 </div>
               </div>
             </div>
 
-            {/* Active Mode Notice Banner */}
-            {vyronWorkingMode !== 'general' && (
-              <div className={`px-3.5 py-1.5 border-b text-xs flex items-center justify-between gap-3 shrink-0 ${
-                vyronWorkingMode === 'learn'
-                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-800 dark:text-emerald-300'
-                  : vyronWorkingMode === 'analyze'
-                  ? 'bg-indigo-500/10 border-indigo-500/30 text-indigo-800 dark:text-indigo-300'
-                  : 'bg-pink-500/10 border-pink-500/30 text-pink-800 dark:text-pink-300'
-              }`}>
-                <div className="flex items-center gap-2 overflow-hidden text-ellipsis whitespace-nowrap">
-                  <span className="font-extrabold uppercase tracking-wide text-[10px] px-1.5 py-0.5 rounded bg-black/10 dark:bg-white/10 shrink-0">
-                    {vyronWorkingMode === 'learn' ? '🎓 1. Learn Mode' : vyronWorkingMode === 'analyze' ? '🔍 2. Analyze Mode' : '🛠️ 3. Developer Mode'}
-                  </span>
-                  <span className="text-[11px] font-medium truncate">
-                    {vyronWorkingMode === 'learn' && 'Step-by-step programming: HTML, CSS, Java, JS, React, TypeScript, Firebase with examples.'}
-                    {vyronWorkingMode === 'analyze' && 'Deep inspection: Live VYRON codebase, components, styles, DIVs, buttons & line numbers.'}
-                    {vyronWorkingMode === 'developer' && 'Live development: Create features, write code, fix bugs, optimize with before/after comparisons.'}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setVyronWorkingMode('general')}
-                  className="text-[11px] font-semibold underline hover:opacity-80 cursor-pointer shrink-0"
-                >
-                  Reset
-                </button>
-              </div>
-            )}
-
-
+        {/* TAB 1: VYRONAI CHAT */}
+        {activeTab === 'chat' && (
+          <div className="flex-1 flex flex-col overflow-hidden min-w-0 relative">
             {/* Chat Messages */}
             <div 
               ref={messagesContainerRef}
-              onScroll={() => {
-                if (messagesContainerRef.current) {
-                  const c = messagesContainerRef.current;
-                  const isNearBottom = c.scrollHeight - c.scrollTop - c.clientHeight <= 140;
-                  isUserScrolledUpRef.current = !isNearBottom;
+              onScroll={(e) => {
+                const c = e.currentTarget;
+                const isNearBottom = c.scrollHeight - c.scrollTop - c.clientHeight <= 140;
+                isUserScrolledUpRef.current = !isNearBottom;
+
+                const currentScrollTop = c.scrollTop;
+                if (currentScrollTop > 24) {
+                  if (!isScrolledDown && currentScrollTop > lastScrollTopRef.current) {
+                    setIsScrolledDown(true);
+                  } else if (isScrolledDown && currentScrollTop < lastScrollTopRef.current - 8) {
+                    setIsScrolledDown(false);
+                  }
+                } else {
+                  if (isScrolledDown) {
+                    setIsScrolledDown(false);
+                  }
                 }
+                lastScrollTopRef.current = currentScrollTop;
               }}
-              className="flex-1 overflow-y-auto p-3 sm:p-5 space-y-4 bg-slate-50/50 dark:bg-slate-950/50 min-w-0 flex flex-col relative"
+              className="flex-1 overflow-y-auto overscroll-contain p-3 sm:p-5 space-y-4 bg-transparent min-w-0 flex flex-col relative"
             >
-              {/* Subtle ambient light gradient in message canvas */}
-              <div className="absolute inset-0 bg-radial-[circle_at_top,_var(--tw-gradient-stops)] from-purple-900/10 via-transparent to-transparent pointer-events-none" />
 
               {messages.length === 0 && !loading && (
                 <div className="flex flex-col items-center justify-center my-auto py-6 px-3 text-center space-y-6 animate-fade-in w-full max-w-2xl mx-auto select-none relative z-10">
-                  {/* Glowing 3D AI Orb with Chromatic Rainbow Ring (Static luxury design) */}
-                  <div className="relative group flex items-center justify-center">
+                  {/* Glowing 3D AI Orb with Chromatic Rainbow Ring & Custom Photo */}
+                  <div className="relative group flex flex-col items-center justify-center">
                     {/* Outer Chromatic Rainbow Aura */}
                     <div 
                       className="absolute -inset-4 rounded-full blur-lg opacity-60 group-hover:opacity-90 transition duration-300 pointer-events-none"
@@ -1133,22 +1599,53 @@ export const VyronAssistantModal: React.FC<VyronAssistantModalProps> = React.mem
                         {/* Background particle aura */}
                         <div className="absolute inset-0 bg-radial-[circle_at_center,_rgba(37,99,235,0.15)_0%,_transparent_70%]" />
                         
-                        <div className="relative z-10 flex items-center justify-center">
-                          <span 
-                            className="font-black text-4xl sm:text-5xl bg-clip-text text-transparent tracking-tighter drop-shadow-xs"
-                            style={{
-                              backgroundImage: 'linear-gradient(125deg, #2563eb 0%, #ec4899 35%, #f59e0b 65%, #10b981 100%)',
-                            }}
-                          >
-                            V
-                          </span>
-                          <Sparkles className="w-4 h-4 text-amber-500 dark:text-amber-300 absolute -top-1 -right-3" />
-                        </div>
-                        <span className="text-[9px] font-black tracking-widest text-purple-600 dark:text-cyan-300 uppercase mt-1">
-                          AI CORE
-                        </span>
+                        {vyronAvatarUrl ? (
+                          <div className="relative w-full h-full flex flex-col items-center justify-center overflow-hidden">
+                            <img
+                              src={vyronAvatarUrl}
+                              alt="Vyron AI Avatar"
+                              className="w-full h-full object-cover"
+                            />
+                            <div className="absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent py-0.5 text-center">
+                              <span className="text-[8.5px] font-black tracking-widest text-amber-300 uppercase">
+                                AI CORE
+                              </span>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="relative z-10 flex items-center justify-center">
+                              <span 
+                                className="font-black text-4xl sm:text-5xl bg-clip-text text-transparent tracking-tighter drop-shadow-xs"
+                                style={{
+                                  backgroundImage: 'linear-gradient(125deg, #2563eb 0%, #ec4899 35%, #f59e0b 65%, #10b981 100%)',
+                                }}
+                              >
+                                V
+                              </span>
+                              <Sparkles className="w-4 h-4 text-amber-500 dark:text-amber-300 absolute -top-1 -right-3" />
+                            </div>
+                            <span className="text-[9px] font-black tracking-widest text-purple-600 dark:text-cyan-300 uppercase mt-1">
+                              AI CORE
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
+
+                    {/* 🔒 ADMIN ONLY: Edit Photo Button (Only visible when admin is logged in!) */}
+                    {isEffectiveAdmin && (
+                      <motion.button
+                        type="button"
+                        whileHover={{ scale: 1.05 }}
+                        whileTap={{ scale: 0.95 }}
+                        onClick={() => setIsPhotoPickerOpen(true)}
+                        className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs shadow-md border border-amber-300 dark:border-amber-400 transition-all cursor-pointer z-20"
+                      >
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>Vyron AI Photo बदलें (Admin)</span>
+                      </motion.button>
+                    )}
                   </div>
 
                   {/* Title */}
@@ -1259,7 +1756,7 @@ export const VyronAssistantModal: React.FC<VyronAssistantModalProps> = React.mem
                     <div className={`transition-all ${
                       msg.role === 'user'
                         ? 'max-w-[88%] sm:max-w-[82%] rounded-2xl p-3.5 sm:p-4 bg-gradient-to-r from-purple-700 via-indigo-700 to-blue-700 text-white rounded-tr-xs shadow-md shadow-purple-900/20 ring-1 ring-white/20'
-                        : 'w-full max-w-[98%] sm:max-w-[94%] rounded-2xl p-4 sm:p-5 bg-white dark:bg-slate-900/95 text-slate-800 dark:text-slate-100 rounded-tl-xs shadow-md border border-slate-200/90 dark:border-slate-800/80 hover:border-purple-300 dark:hover:border-cyan-500/40 relative ring-1 ring-black/5 dark:ring-white/5'
+                        : 'w-full max-w-[98%] sm:max-w-[94%] rounded-2xl p-4 sm:p-5 bg-white/82 dark:bg-slate-900/78 backdrop-blur-md text-slate-800 dark:text-slate-100 rounded-tl-xs shadow-md border border-white/80 dark:border-white/10 hover:border-purple-300 dark:hover:border-cyan-500/40 relative ring-1 ring-slate-900/5 dark:ring-white/5'
                     }`}>
                       <SmartNotesRenderer content={msg.text} isUser={msg.role === 'user'} fontSize={chatFontSize} />
 
@@ -1382,15 +1879,37 @@ export const VyronAssistantModal: React.FC<VyronAssistantModalProps> = React.mem
             </div>
 
             {/* Chat Input Bar matching whole app */}
-            <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl shrink-0 w-full flex flex-col relative z-10 border-t border-slate-200/80 dark:border-slate-800">
-              <div className="p-2.5 sm:p-3 flex items-center gap-2 w-full max-w-full">
-                {/* Fixed Height Typing Input Box (Never shrinks or expands) */}
-                <div className="relative flex-1 min-w-0 h-[46px] min-h-[46px] max-h-[46px] bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700/80 focus-within:border-purple-500 dark:focus-within:border-cyan-400 focus-within:ring-2 focus-within:ring-purple-500/20 dark:focus-within:ring-cyan-400/20 rounded-2xl px-3.5 flex items-center gap-2 transition-all cursor-text overflow-hidden">
+            <div className="bg-white/56 dark:bg-slate-900/56 backdrop-blur-xl shrink-0 w-full flex flex-col relative z-10 border-t border-slate-200/70 dark:border-white/12 pb-[env(safe-area-inset-bottom,0px)]">
+              {/* Document / Long text comprehension badge */}
+              {prompt.length > 140 && (
+                <div className="px-3.5 pt-2 pb-0 flex items-center justify-between text-[11px] text-purple-700 dark:text-cyan-300 font-semibold">
+                  <span className="flex items-center gap-1.5 truncate">
+                    <FileText className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                    <span>
+                      📄 Document Mode: {prompt.trim().split(/\s+/).filter(Boolean).length} words • {prompt.length} chars (Full Long-Text Comprehension Active)
+                    </span>
+                  </span>
+                  <button 
+                    type="button" 
+                    onClick={() => setPrompt('')} 
+                    className="text-[10px] text-slate-400 hover:text-rose-500 font-bold px-1.5 py-0.5 rounded cursor-pointer shrink-0 transition-colors"
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
+
+              <div className="p-2.5 sm:p-3 flex items-end gap-2 w-full max-w-full">
+                {/* Auto-expanding Typing Input Box for Long Texts, Questions & Documents */}
+                <div className="relative flex-1 min-w-0 min-h-[46px] max-h-[180px] sm:max-h-[220px] bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700/80 focus-within:border-purple-500 dark:focus-within:border-cyan-400 focus-within:ring-2 focus-within:ring-purple-500/20 dark:focus-within:ring-cyan-400/20 rounded-2xl px-3.5 py-2 flex items-center gap-2 transition-all cursor-text overflow-hidden">
                   <textarea
                     rows={1}
                     value={prompt}
                     onChange={(e) => {
                       setPrompt(e.target.value);
+                      // Auto adjust height
+                      e.target.style.height = 'auto';
+                      e.target.style.height = `${Math.min(e.target.scrollHeight, 180)}px`;
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && !e.shiftKey) {
@@ -1398,8 +1917,8 @@ export const VyronAssistantModal: React.FC<VyronAssistantModalProps> = React.mem
                         handleSendPrompt();
                       }
                     }}
-                    placeholder={language === 'hi' ? 'Vyron AI से कुछ भी पूछें...' : 'Ask Vyron AI anything...'}
-                    className="w-full h-[24px] min-h-[24px] max-h-[24px] bg-transparent border-0 p-0 text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-700 dark:text-slate-300 focus:outline-none resize-none leading-[24px] whitespace-nowrap overflow-x-auto overflow-y-hidden scrollbar-none"
+                    placeholder={language === 'hi' ? 'Vyron AI से कुछ भी पूछें (बड़ा पैराग्राफ या पूरा डॉक्यूमेंट पेस्ट करें)...' : 'Ask Vyron AI anything (paste long paragraphs, essays, or documents)...'}
+                    className="w-full min-h-[28px] max-h-[160px] sm:max-h-[200px] bg-transparent border-0 p-0 text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none resize-none leading-relaxed whitespace-pre-wrap break-words overflow-y-auto"
                   />
                 </div>
 
@@ -2048,6 +2567,203 @@ export const VyronAssistantModal: React.FC<VyronAssistantModalProps> = React.mem
             </div>
           </div>
         )}
+
+        {/* End of Main Right Panel */}
+        </div>
+
+        {/* ChatGPT-style Mobile Navigation Drawer */}
+        <AnimatePresence>
+          {isLeftDrawerOpen && (
+            <>
+              {/* Drawer Backdrop Overlay */}
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.2 }}
+                onClick={() => setIsLeftDrawerOpen(false)}
+                className="md:hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-xs cursor-pointer"
+              />
+
+              {/* Drawer Panel Sliding from Left */}
+              <motion.aside
+                initial={{ x: '-100%' }}
+                animate={{ x: 0 }}
+                exit={{ x: '-100%' }}
+                transition={{ type: 'spring', damping: 26, stiffness: 280 }}
+                className="md:hidden fixed inset-y-0 left-0 z-50 w-[285px] sm:w-[320px] max-w-[85vw] bg-white dark:bg-slate-900 border-r border-slate-200/90 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden h-full"
+              >
+                {renderSidebarContent(true)}
+              </motion.aside>
+            </>
+          )}
+        </AnimatePresence>
+
+        {/* Hidden File Input for Admin Photo Selection */}
+        <input
+          ref={photoInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={handlePhotoFileSelect}
+        />
+
+        {/* 👑 ADMIN ONLY: Vyron AI Photo Management Modal */}
+        <AnimatePresence>
+          {isPhotoPickerOpen && isEffectiveAdmin && (
+            <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md">
+              <motion.div
+                initial={{ opacity: 0, scale: 0.95, y: 10 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.95, y: 10 }}
+                className="w-full max-w-md bg-white dark:bg-slate-900 border-2 border-amber-400/80 rounded-3xl p-5 sm:p-6 shadow-2xl relative text-slate-900 dark:text-white space-y-4"
+              >
+                {/* Header */}
+                <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
+                  <div className="flex items-center gap-2">
+                    <div className="w-8 h-8 rounded-xl bg-amber-500/20 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold">
+                      <Camera className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h3 className="font-black text-sm sm:text-base text-slate-900 dark:text-white">
+                        Vyron AI Photo Management
+                      </h3>
+                      <p className="text-[10px] sm:text-xs text-amber-600 dark:text-amber-400 font-bold">
+                        👑 Admin Only • केवल एडमिन बदल सकते हैं
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsPhotoPickerOpen(false)}
+                    className="p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-slate-800 dark:hover:text-white transition-colors cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Current Photo Preview */}
+                <div className="flex flex-col items-center justify-center py-2 space-y-2">
+                  <div 
+                    className="relative w-24 h-24 rounded-3xl p-[2px] shadow-lg flex items-center justify-center"
+                    style={{
+                      background: 'linear-gradient(125deg, #2563eb, #ec4899, #facc15, #10b981, #f97316)',
+                    }}
+                  >
+                    <div className="w-full h-full rounded-[22px] bg-white dark:bg-slate-900 flex items-center justify-center overflow-hidden">
+                      {vyronAvatarUrl ? (
+                        <img
+                          src={vyronAvatarUrl}
+                          alt="Vyron AI Avatar Preview"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <span className="font-black text-4xl bg-gradient-to-r from-blue-600 to-pink-600 dark:from-cyan-400 dark:to-pink-400 bg-clip-text text-transparent">
+                          V
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 text-center font-medium">
+                    {vyronAvatarUrl ? 'वर्तमान Vyron AI फ़ोटो' : 'वर्तमान में डिफ़ॉल्ट V लोगो सक्रिय है'}
+                  </p>
+                </div>
+
+                {/* Upload Options */}
+                <div className="space-y-2.5">
+                  {/* Option 1: File from device with Cropper */}
+                  <button
+                    type="button"
+                    onClick={() => photoInputRef.current?.click()}
+                    disabled={isSavingAvatar}
+                    className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 hover:opacity-95 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md cursor-pointer transition-transform active:scale-[0.98]"
+                  >
+                    <Upload className="w-4 h-4" />
+                    <span>गैलरी / डिवाइस से नई फ़ोटो अपलोड करें</span>
+                  </button>
+
+                  {/* Option 2: Image URL input */}
+                  <div className="pt-1">
+                    <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 block mb-1">
+                      या ऑनलाइन फ़ोटो URL पेस्ट करें:
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="url"
+                        value={avatarUrlInput}
+                        onChange={(e) => setAvatarUrlInput(e.target.value)}
+                        placeholder="https://.../photo.jpg"
+                        className="flex-1 px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (avatarUrlInput.trim()) {
+                            handleSaveVyronAvatar(avatarUrlInput.trim());
+                            setAvatarUrlInput('');
+                          }
+                        }}
+                        disabled={!avatarUrlInput.trim() || isSavingAvatar}
+                        className="px-3.5 py-2 text-xs font-bold rounded-xl bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 cursor-pointer"
+                      >
+                        सेव करें
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Option 3: Reset to Default V Icon */}
+                  {vyronAvatarUrl && (
+                    <button
+                      type="button"
+                      onClick={() => handleSaveVyronAvatar('')}
+                      disabled={isSavingAvatar}
+                      className="w-full py-2 px-3 text-xs font-bold rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>डिफ़ॉल्ट 'V' लोगो पर रीसेट करें</span>
+                    </button>
+                  )}
+                </div>
+
+                {isSavingAvatar && (
+                  <div className="flex items-center justify-center gap-2 text-xs text-blue-600 dark:text-cyan-400 font-bold pt-1">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>फ़ोटो सर्वर और क्लाउड पर सेव हो रही है...</span>
+                  </div>
+                )}
+              </motion.div>
+            </div>
+          )}
+        </AnimatePresence>
+
+        {/* Crop Modal for selected photo */}
+        {isCroppingOpen && rawImageToCrop && isEffectiveAdmin && (
+          <ProfilePhotoCropModal
+            imageSrc={rawImageToCrop}
+            onSave={(croppedBase64) => {
+              handleSaveVyronAvatar(croppedBase64);
+            }}
+            onCancel={() => {
+              setIsCroppingOpen(false);
+              setRawImageToCrop('');
+            }}
+          />
+        )}
+
+        {/* Success Toast */}
+        <AnimatePresence>
+          {avatarSaveToast && (
+            <motion.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 20 }}
+              className="fixed bottom-6 right-6 z-70 px-4 py-2.5 rounded-2xl bg-emerald-600 text-white font-bold text-xs shadow-xl flex items-center gap-2"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>{avatarSaveToast}</span>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         </div>
       </div>

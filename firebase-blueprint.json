@@ -45,6 +45,49 @@
         "updatedAt": { "type": "string", "description": "ISO timestamp of last update" }
       },
       "required": ["mobile"]
+    },
+    "attendance_days": {
+      "title": "Daily Attendance Record",
+      "description": "Per-user daily class-by-class attendance record keyed by YYYY-MM-DD",
+      "type": "object",
+      "properties": {
+        "date": { "type": "string", "description": "Canonical ISO date YYYY-MM-DD matching document ID" },
+        "classes": { "type": "array", "description": "Ordered list of class entries with subject, slot, and status" },
+        "note": { "type": "string", "description": "Optional note for the day" },
+        "updatedAt": { "type": "number", "description": "Unix timestamp in ms of last save" }
+      },
+      "required": ["date", "classes", "updatedAt"]
+    },
+    "attendance_erp_sync": {
+      "title": "External ERP Attendance Snapshot",
+      "description": "Synced baseline totals and optional subject breakdown from external college ERP portal",
+      "type": "object",
+      "properties": {
+        "sourceName": { "type": "string", "description": "Portal name e.g. CIMAGE ERP" },
+        "portalUrl": { "type": "string", "description": "HTTPS URL of external portal" },
+        "studentId": { "type": "string", "description": "Optional student roll or ID" },
+        "asOfDate": { "type": "string", "description": "Canonical ISO date YYYY-MM-DD of ERP snapshot" },
+        "totalClasses": { "type": "number", "description": "Total classes conducted in ERP" },
+        "presentClasses": { "type": "number", "description": "Total classes attended in ERP" },
+        "absentClasses": { "type": "number", "description": "Total classes missed in ERP" },
+        "subjects": { "type": "array", "description": "Optional subject-wise ERP attendance rows" },
+        "updatedAt": { "type": "number", "description": "Unix timestamp in ms of last sync" }
+      },
+      "required": ["sourceName", "portalUrl", "asOfDate", "totalClasses", "presentClasses", "absentClasses", "updatedAt"]
+    },
+    "attendance_bca_ledger": {
+      "title": "BCA Semester Verified Attendance Ledger",
+      "description": "Verified historical baseline and month-wise totals for BCA 3rd Semester",
+      "type": "object",
+      "properties": {
+        "schemaVersion": { "type": "number", "description": "Ledger schema version" },
+        "semester": { "type": "string", "description": "Semester title e.g. BCA 3rd Semester" },
+        "historicalRecord": { "type": "object", "description": "Preserved historical attendance record (11 June 2025 - 1 May 2026)" },
+        "monthlyBaselines": { "type": "object", "description": "Verified month-wise attendance totals map keyed by YYYY-MM" },
+        "subjectReferences": { "type": "array", "description": "Subject ERP reference percentages" },
+        "updatedAt": { "type": "number", "description": "Unix timestamp in ms of last ledger sync" }
+      },
+      "required": ["schemaVersion", "semester", "historicalRecord", "monthlyBaselines", "updatedAt"]
     }
   },
   "firestore": {
@@ -55,6 +98,18 @@
     "/users/{userId}": {
       "schema": "users",
       "description": "Private user account documents"
+    },
+    "/users/{userId}/attendance/{dateKey}": {
+      "schema": "attendance_days",
+      "description": "Private per-user daily attendance documents keyed by YYYY-MM-DD"
+    },
+    "/users/{userId}/attendance_sync/erp": {
+      "schema": "attendance_erp_sync",
+      "description": "Private per-user synced external ERP attendance baseline"
+    },
+    "/users/{userId}/attendance_ledger/{semesterId}": {
+      "schema": "attendance_bca_ledger",
+      "description": "Private per-user verified BCA semester historical and monthly ledger"
     }
   }
 }

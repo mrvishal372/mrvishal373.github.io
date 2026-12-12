@@ -10,21 +10,76 @@ import {
 import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from './firebase';
 import { UserProfile } from '../types';
+import { DEFAULT_PROFILE_PHOTO, isCustomAvatarUrl, resolveCanonicalAvatarUrl } from './defaultAvatar';
 
 export { auth };
+
+const parseTimestamp = (value: unknown): number => {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+};
+
+/**
+ * Resolves the single canonical avatar from a Firestore `public_profiles/owner` document
+ * so one-time fetches, real-time listeners, and portfolio sync always agree.
+ */
+export function extractCanonicalCloudAvatar(data: any): string | undefined {
+  if (!data || typeof data !== 'object') return undefined;
+  const hasPortfolioField = Boolean(data.personalPortfolio && typeof data.personalPortfolio === 'object' && 'avatarUrl' in data.personalPortfolio);
+  const hasTopField = 'avatarUrl' in data;
+  if (!hasPortfolioField && !hasTopField) return undefined;
+
+  const portfolioAvatar = hasPortfolioField ? data.personalPortfolio.avatarUrl : undefined;
+  const topAvatar = hasTopField ? data.avatarUrl : undefined;
+  const portfolioCustom = isCustomAvatarUrl(portfolioAvatar);
+  const topCustom = isCustomAvatarUrl(topAvatar);
+
+  const portfolioTs = parseTimestamp(data.personalPortfolio?.updatedAt);
+  const topTs = parseTimestamp(data.updatedAt);
+
+  if (hasPortfolioField && hasTopField) {
+    if (topTs > portfolioTs && (topCustom || topAvatar === DEFAULT_PROFILE_PHOTO || topAvatar === '')) {
+      return resolveCanonicalAvatarUrl(topAvatar);
+    }
+    if (portfolioCustom) return portfolioAvatar.trim();
+    if (topCustom && portfolioTs === 0) return topAvatar.trim();
+    if (portfolioTs > 0) return resolveCanonicalAvatarUrl(portfolioAvatar);
+    return resolveCanonicalAvatarUrl(topAvatar);
+  }
+
+  return resolveCanonicalAvatarUrl(hasPortfolioField ? portfolioAvatar : topAvatar);
+}
 
 // Save user profile & saved items to Firestore
 export async function saveProfileToFirestore(uid: string, profile: Partial<UserProfile>): Promise<void> {
   try {
     const userRef = doc(db, 'public_profiles', 'owner');
     const cleanData = JSON.parse(JSON.stringify(profile));
-    await setDoc(userRef, {
+    const now = Date.now();
+    const payload: Record<string, any> = {
       ...cleanData,
       ownerUid: uid,
       name: profile.name || cleanData.name || '',
-      avatarUrl: profile.avatarUrl || cleanData.avatarUrl || '',
-      updatedAt: new Date().toISOString()
-    }, { merge: true });
+      updatedAt: now,
+    };
+
+    if ('avatarUrl' in profile) {
+      const canonicalAvatar = resolveCanonicalAvatarUrl(profile.avatarUrl);
+      payload.avatarUrl = canonicalAvatar;
+      payload.personalPortfolio = {
+        ...(cleanData.personalPortfolio && typeof cleanData.personalPortfolio === 'object'
+          ? cleanData.personalPortfolio
+          : {}),
+        avatarUrl: canonicalAvatar,
+        updatedAt: now,
+      };
+    }
+
+    await setDoc(userRef, payload, { merge: true });
   } catch (err) {
     console.warn('Error saving profile to Firestore:', err);
   }
@@ -39,7 +94,9 @@ export async function fetchProfileFromFirestore(): Promise<UserProfile | null> {
       const data = snapshot.data();
       const extracted: any = { ...data };
       if (data.personalPortfolio?.fullName) extracted.name = data.personalPortfolio.fullName;
-      if (data.personalPortfolio?.avatarUrl) extracted.avatarUrl = data.personalPortfolio.avatarUrl;
+      else if (data.name) extracted.name = data.name;
+      const canonicalAvatar = extractCanonicalCloudAvatar(data);
+      if (canonicalAvatar !== undefined) extracted.avatarUrl = canonicalAvatar;
       return extracted as UserProfile;
     }
     return null;
@@ -56,14 +113,14 @@ export function subscribeToCloudProfile(onUpdate: (profile: Partial<UserProfile>
     if (docSnap.exists()) {
       const data = docSnap.data();
       const extracted: Partial<UserProfile> = { ...data };
-      if (data.name) extracted.name = data.name;
-      else if (data.personalPortfolio?.fullName) extracted.name = data.personalPortfolio.fullName;
+      if (data.personalPortfolio?.fullName) extracted.name = data.personalPortfolio.fullName;
+      else if (data.name) extracted.name = data.name;
 
-      if (data.avatarUrl) extracted.avatarUrl = data.avatarUrl;
-      else if (data.personalPortfolio?.avatarUrl) extracted.avatarUrl = data.personalPortfolio.avatarUrl;
+      const canonicalAvatar = extractCanonicalCloudAvatar(data);
+      if (canonicalAvatar !== undefined) extracted.avatarUrl = canonicalAvatar;
 
-      if (data.aboutMe) extracted.aboutMe = data.aboutMe;
-      else if (data.personalPortfolio?.shortBio) extracted.aboutMe = data.personalPortfolio.shortBio;
+      if (data.personalPortfolio?.shortBio) extracted.aboutMe = data.personalPortfolio.shortBio;
+      else if (data.aboutMe) extracted.aboutMe = data.aboutMe;
 
       onUpdate(extracted);
     }

@@ -18,7 +18,12 @@ import { DocumentPreviewModal } from './DocumentPreviewModal';
 import { EditProfileModal, EditTab } from './EditProfileModal';
 import { ProfilePhotoZoomModal } from './ProfilePhotoZoomModal';
 import { CoverPhotoRearrangeModal } from './CoverPhotoRearrangeModal';
-import { getEffectiveAvatarUrl, isCustomAvatarUrl } from '../../lib/defaultAvatar';
+import {
+  DEFAULT_PROFILE_PHOTO,
+  getEffectiveAvatarUrl,
+  handleAvatarImageError,
+  resolveCanonicalAvatarUrl,
+} from '../../lib/defaultAvatar';
 import { hasAdminSession, adminUploadFile, adminLogout } from '../../lib/adminAuth';
 import { ScrollReveal } from '../common/ScrollReveal';
 
@@ -107,31 +112,37 @@ export const VishalPortfolioSection: React.FC<VishalPortfolioSectionProps> = ({
     return () => unsubscribe();
   }, []);
 
-  // Sync propAvatarUrl & listen for global portfolio_photo_updated events
+  // Sync propAvatarUrl & listen for global avatar update/reset events
   useEffect(() => {
-    if (propAvatarUrl) {
-      setPortfolio(prev => {
-        if (isCustomAvatarUrl(prev.avatarUrl) && !isCustomAvatarUrl(propAvatarUrl)) {
-          return prev;
-        }
-        if (prev.avatarUrl === propAvatarUrl) return prev;
-        return { ...prev, avatarUrl: propAvatarUrl };
-      });
-    }
+    if (propAvatarUrl === undefined) return;
+    const resolved = getEffectiveAvatarUrl(propAvatarUrl);
+    setPortfolio(prev => {
+      if (prev.avatarUrl === resolved) return prev;
+      return { ...prev, avatarUrl: resolved };
+    });
   }, [propAvatarUrl]);
 
   useEffect(() => {
     const handleAvatarUpdate = (e: Event) => {
-      const customEvent = e as CustomEvent<{ avatarUrl?: string }>;
-      if (customEvent.detail?.avatarUrl) {
-        setPortfolio(prev => {
-          if (prev.avatarUrl === customEvent.detail.avatarUrl) return prev;
-          return { ...prev, avatarUrl: customEvent.detail.avatarUrl! };
-        });
-      }
+      const customEvent = e as CustomEvent<{ avatarUrl?: string; isReset?: boolean }>;
+      if (!customEvent.detail) return;
+      const nextAvatar = customEvent.detail.isReset
+        ? DEFAULT_PROFILE_PHOTO
+        : ('avatarUrl' in customEvent.detail
+            ? resolveCanonicalAvatarUrl(customEvent.detail.avatarUrl)
+            : null);
+      if (!nextAvatar) return;
+      setPortfolio(prev => {
+        if (prev.avatarUrl === nextAvatar) return prev;
+        return { ...prev, avatarUrl: nextAvatar };
+      });
     };
     window.addEventListener('portfolio_photo_updated', handleAvatarUpdate);
-    return () => window.removeEventListener('portfolio_photo_updated', handleAvatarUpdate);
+    window.addEventListener('profile_info_updated', handleAvatarUpdate);
+    return () => {
+      window.removeEventListener('portfolio_photo_updated', handleAvatarUpdate);
+      window.removeEventListener('profile_info_updated', handleAvatarUpdate);
+    };
   }, []);
 
   // ScrollSpy: observe sections as user scrolls down line by line
@@ -170,35 +181,44 @@ export const VishalPortfolioSection: React.FC<VishalPortfolioSectionProps> = ({
     }
   };
 
-  // Profile photo priority: custom avatarUrl > saved avatar > fallback
-  const displayAvatar = portfolio.avatarUrl || propAvatarUrl || '/profile.png.jpeg';
+  // Canonical profile photo shared with Header, Footer, and BottomNav
+  const displayAvatar = getEffectiveAvatarUrl(portfolio.avatarUrl || propAvatarUrl);
 
   const handleUpdatePortfolio = async (updated: PersonalPortfolioData) => {
-    setPortfolio(updated);
+    const normalizedAvatar = resolveCanonicalAvatarUrl(updated.avatarUrl);
+    const normalizedPortfolio: PersonalPortfolioData = {
+      ...updated,
+      avatarUrl: normalizedAvatar,
+    };
+    setPortfolio(normalizedPortfolio);
+    onUpdateProfile?.({
+      avatarUrl: normalizedAvatar,
+      ...(normalizedPortfolio.fullName ? { name: normalizedPortfolio.fullName } : {}),
+    });
     setSyncing(true);
 
     try {
       const founder = getFounderProfile();
-      founder.fullName = updated.fullName;
-      founder.course = updated.degree;
-      founder.college = updated.college;
-      founder.educationSummary = updated.shortBio;
-      founder.photos = [updated.avatarUrl];
-      founder.projects = updated.projects.map(p => ({
+      founder.fullName = normalizedPortfolio.fullName;
+      founder.course = normalizedPortfolio.degree;
+      founder.college = normalizedPortfolio.college;
+      founder.educationSummary = normalizedPortfolio.shortBio;
+      founder.photos = [normalizedAvatar];
+      founder.projects = normalizedPortfolio.projects.map(p => ({
         title: p.title,
         description: p.description,
         techStack: p.technologies,
         liveUrl: p.liveUrl || '',
         githubUrl: p.githubUrl || ''
       }));
-      founder.skills = updated.skillCategories.flatMap(c => c.skills.map(s => s.name));
+      founder.skills = normalizedPortfolio.skillCategories.flatMap(c => c.skills.map(s => s.name));
       saveFounderProfile(founder);
     } catch (founderErr) {
       console.warn('Founder profile sync warning:', founderErr);
     }
 
     try {
-      const res = await savePortfolioPermanently(updated);
+      const res = await savePortfolioPermanently(normalizedPortfolio);
       setCloudSynced(res.cloudSynced);
       showToast(language === 'hi' ? '✅ प्रोफ़ाइल अपडेट हो गया! सभी डिवाइस पर तुरंत लाइव।' : '✅ Profile saved! Live across all devices in <1s.');
     } catch {
@@ -532,9 +552,12 @@ export const VishalPortfolioSection: React.FC<VishalPortfolioSectionProps> = ({
             >
               <div className="w-20 h-20 sm:w-28 sm:h-28 md:w-36 md:h-36 rounded-full overflow-hidden aspect-square bg-slate-900 ring-2 sm:ring-4 ring-white dark:ring-slate-900 relative">
                 <img
-                  src={getEffectiveAvatarUrl(displayAvatar)}
+                  key={displayAvatar}
+                  src={displayAvatar}
                   alt={portfolio.fullName || 'Vishal Yadav'}
                   className="w-full h-full object-cover object-center transition-transform duration-300 group-hover:scale-105"
+                  referrerPolicy="no-referrer"
+                  onError={handleAvatarImageError}
                 />
                 <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center text-white text-[10px] sm:text-xs font-bold gap-1 pointer-events-none">
                   <ZoomIn className="w-5 h-5 text-amber-300" />

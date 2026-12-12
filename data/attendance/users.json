@@ -1,0 +1,18 @@
+[
+  {
+    "userId": "stu_c1bcdc5ae033172c",
+    "name": "ERP Test",
+    "identifier": "erp_test_1797081808164",
+    "salt": "c73db8d3a90adbbde3c8480e5062d0ec",
+    "passwordHash": "183306ad683cbc32f557f8b0faf9e94ff79086459762779cf151be9820cb0f566c829c7a8c76dff854010472794da5aff58acbc987d6bdfa7e425c2a6db47512",
+    "createdAt": 1797081808264
+  },
+  {
+    "userId": "stu_e804e9cd3eff28b9",
+    "name": "ERP Test",
+    "identifier": "erp_test_1797081818679",
+    "salt": "f4a213a18062058911f2aa650ad983c3",
+    "passwordHash": "5a69e594107d2fd977954d826d1324b7c241109f21787f73b00b65ad6d06faeda1af544729b45790b1da3091ff1b78677635808a3aa0271337390d5b9aa6b6f5",
+    "createdAt": 1797081818759
+  }
+]

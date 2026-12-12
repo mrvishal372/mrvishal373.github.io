@@ -40,8 +40,8 @@ export const HomeHeaderAnimation: React.FC = React.memo(() => {
         }}
       />
 
-      {/* Right Side Cosmic Tech Chakra Motif (Crisp, Static, 0 CPU/GPU Load) */}
-      <div className="absolute right-3 sm:right-7 top-1/2 -translate-y-1/2 w-44 sm:w-56 h-44 sm:h-56 opacity-80 sm:opacity-90">
+      {/* Right Side Cosmic Tech Chakra Motif (Crisp, Static, 0 CPU/GPU Load - Faint watermark on mobile to prevent text clash) */}
+      <div className="absolute -right-8 sm:right-7 top-1/2 -translate-y-1/2 w-44 sm:w-56 h-44 sm:h-56 opacity-15 sm:opacity-85 pointer-events-none">
         {/* Outer Static Dashed Chakra Orbit */}
         <div className="absolute inset-0 border border-dashed border-amber-400/35 rounded-full" />
         
@@ -69,8 +69,8 @@ export const HomeHeaderAnimation: React.FC = React.memo(() => {
       </div>
 
       {/* Soft Ambient Starlight Accents */}
-      <div className="absolute top-4 left-1/4 w-1.5 h-1.5 rounded-full bg-amber-300/80 shadow-[0_0_4px_#fde047]" />
-      <div className="absolute bottom-6 right-1/3 w-2 h-2 rounded-full bg-cyan-300/70 shadow-[0_0_4px_#67e8f9]" />
+      <div className="hidden sm:block absolute top-4 left-1/4 w-1.5 h-1.5 rounded-full bg-amber-300/80 shadow-[0_0_4px_#fde047]" />
+      <div className="hidden sm:block absolute bottom-6 right-1/3 w-2 h-2 rounded-full bg-cyan-300/70 shadow-[0_0_4px_#67e8f9]" />
     </div>
   );
 });

@@ -1,16 +1,96 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    // Global helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     // Public profile accessible and writable in real-time across all devices
     match /public_profiles/owner {
       allow read, write: if true;
     }
-    
+
     // User accounts data
     match /users/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow read, write: if isSignedIn() && request.auth.uid == userId;
+
+      // Per-user daily attendance records keyed by YYYY-MM-DD
+      match /attendance/{dateKey} {
+        function isOwner() {
+          return isSignedIn() && request.auth.uid == userId;
+        }
+        function isValidAttendanceDay(data) {
+          return data.keys().hasAll(['date', 'classes', 'updatedAt'])
+            && data.keys().hasOnly(['date', 'classes', 'note', 'updatedAt'])
+            && data.date is string
+            && data.date.size() == 10
+            && data.date == dateKey
+            && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+            && data.classes is list
+            && data.classes.size() >= 1
+            && data.classes.size() <= 50
+            && data.updatedAt is int
+            && (!('note' in data) || (data.note is string && data.note.size() <= 300));
+        }
+
+        allow get: if isOwner() && isValidId(dateKey);
+        allow list: if isOwner();
+        allow create, update: if isOwner() && isValidId(dateKey) && isValidAttendanceDay(request.resource.data);
+        allow delete: if isOwner() && isValidId(dateKey);
+      }
+
+      // Per-user external ERP attendance baseline
+      match /attendance_sync/erp {
+        function isOwner() {
+          return isSignedIn() && request.auth.uid == userId;
+        }
+        function isValidErpSync(data) {
+          return data.keys().hasAll(['sourceName', 'portalUrl', 'asOfDate', 'totalClasses', 'presentClasses', 'absentClasses', 'updatedAt'])
+            && data.keys().hasOnly(['sourceName', 'portalUrl', 'studentId', 'asOfDate', 'totalClasses', 'presentClasses', 'absentClasses', 'subjects', 'updatedAt'])
+            && data.sourceName is string && data.sourceName.size() <= 80
+            && data.portalUrl is string && data.portalUrl.size() <= 200
+            && data.asOfDate is string && data.asOfDate.size() == 10 && data.asOfDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+            && data.totalClasses is int && data.totalClasses >= 0 && data.totalClasses <= 10000
+            && data.presentClasses is int && data.presentClasses >= 0 && data.presentClasses <= data.totalClasses
+            && data.absentClasses is int && data.absentClasses == data.totalClasses - data.presentClasses
+            && data.updatedAt is int
+            && (!('studentId' in data) || (data.studentId is string && data.studentId.size() <= 64))
+            && (!('subjects' in data) || (data.subjects is list && data.subjects.size() <= 30));
+        }
+
+        allow read: if isOwner();
+        allow create, update: if isOwner() && isValidErpSync(request.resource.data);
+        allow delete: if isOwner();
+      }
+
+      // Per-user verified BCA semester historical & monthly attendance baselines
+      match /attendance_ledger/{semesterId} {
+        function isOwner() {
+          return isSignedIn() && request.auth.uid == userId;
+        }
+        function isValidBcaLedger(data) {
+          return data.keys().hasAll(['schemaVersion', 'semester', 'historicalRecord', 'monthlyBaselines', 'updatedAt'])
+            && data.keys().hasOnly(['schemaVersion', 'semester', 'historicalRecord', 'monthlyBaselines', 'subjectReferences', 'updatedAt'])
+            && data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 100
+            && data.semester is string && data.semester.size() >= 1 && data.semester.size() <= 64
+            && data.historicalRecord is map
+            && data.monthlyBaselines is map
+            && (!('subjectReferences' in data) || (data.subjectReferences is list && data.subjectReferences.size() <= 30))
+            && data.updatedAt is int;
+        }
+
+        allow get: if isOwner() && isValidId(semesterId);
+        allow list: if isOwner();
+        allow create, update: if isOwner() && isValidId(semesterId) && isValidBcaLedger(request.resource.data);
+        allow delete: if isOwner() && isValidId(semesterId);
+      }
     }
-    
+
     // Deny all other access
     match /{document=**} {
       allow read, write: if false;

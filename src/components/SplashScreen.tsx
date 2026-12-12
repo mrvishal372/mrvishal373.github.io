@@ -16,12 +16,16 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   const progressTextRef = useRef<HTMLSpanElement>(null);
 
   const isDark = theme === 'dark';
+  const onFinishRef = useRef(onFinish);
+  useEffect(() => {
+    onFinishRef.current = onFinish;
+  }, [onFinish]);
 
   useEffect(() => {
     // If reduced motion is preferred, finish quickly and smoothly
-    const duration = reducedMotion ? 400 : 820;
-    const settleDelay = reducedMotion ? 450 : 880;
-    const finishDelay = reducedMotion ? 700 : 1150;
+    const duration = reducedMotion ? 320 : 680;
+    const settleDelay = reducedMotion ? 370 : 740;
+    const finishDelay = reducedMotion ? 600 : 1000;
 
     // Settle / begin dissolve transition after progress finishes
     const tSettle = setTimeout(() => {
@@ -38,8 +42,8 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       // Smooth Apple/YouTube cubic ease-out
       const easedProgress = 1 - Math.pow(1 - linearRatio, 2.5);
       const p = Math.floor(easedProgress * 100);
-      if (progressRef.current) progressRef.current.style.width = `${p}%`;
-      if (progressTextRef.current) progressTextRef.current.innerText = `${p}%`;
+      if (progressRef.current) progressRef.current.style.transform = `scaleX(${easedProgress})`;
+      if (progressTextRef.current) progressTextRef.current.textContent = `${p}%`;
 
       if (linearRatio < 1) {
         animationFrameId = requestAnimationFrame(animateProgress);
@@ -50,7 +54,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
 
     // Complete dismiss callback after smooth cross-dissolve
     const finishTimer = setTimeout(() => {
-      if (onFinish) onFinish();
+      onFinishRef.current?.();
     }, finishDelay);
 
     return () => {
@@ -58,7 +62,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       clearTimeout(tSettle);
       clearTimeout(finishTimer);
     };
-  }, [onFinish, reducedMotion]);
+  }, [reducedMotion]);
 
   return (
     <div
@@ -164,13 +168,13 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
             
             {/* Progress Fill */}
             <div 
-              className={`h-full rounded-full relative transition-all duration-75 ease-out ${
+              className={`w-full h-full rounded-full relative origin-left ${
                 isDark 
                   ? 'bg-gradient-to-r from-blue-600 via-indigo-500 to-amber-400 shadow-[0_0_14px_rgba(245,158,11,0.6)]' 
                   : 'bg-gradient-to-r from-blue-600 via-indigo-500 to-amber-500 shadow-[0_0_10px_rgba(245,158,11,0.35)]'
               }`}
               ref={progressRef}
-              style={{ width: '0%', willChange: 'width' }}
+              style={{ transform: 'scaleX(0)', willChange: 'transform' }}
             >
               {/* Glowing leading tip */}
               <div className={`absolute right-0 top-1/2 -translate-y-1/2 w-2 h-2 bg-white rounded-full ${

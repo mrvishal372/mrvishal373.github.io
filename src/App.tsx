@@ -3,46 +3,86 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useCallback, Suspense, lazy } from 'react';
 import { UserProfile, NavTab, ModuleId, NotificationItem } from './types';
 import { loadProfile, saveProfile, loadNotifications, saveNotifications } from './lib/storage';
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
-import { auth, saveProfileToFirestore, subscribeToCloudProfile, logoutUser } from './lib/firebaseSync';
+import { auth, saveProfileToFirestore, logoutUser } from './lib/firebaseSync';
+import { loadPortfolioAsync, subscribeToPortfolioUpdates } from './lib/portfolioStorage';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { BottomNav } from './components/BottomNav';
-import { VyronAssistantModal } from './components/VyronAssistantModal';
-import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { SplashScreen } from './components/SplashScreen';
-import { AuthModal } from './components/AuthModal';
 
-
-// Views
+// Primary landing view kept eager for instant first paint
 import { HomeView } from './components/views/HomeView';
-import { ExploreView } from './components/views/ExploreView';
-import { NotificationsView } from './components/views/NotificationsView';
-import { ProfileView, ProfileSubTab } from './components/views/ProfileView';
+import type { ProfileSubTab } from './components/views/ProfileView';
 import { AIToolsHeaderAnimation } from './components/TabHeroAnimations';
 
-// Modules
-import { MoneyManager } from './components/modules/MoneyManager';
-import { JugaadFix } from './components/modules/JugaadFix';
-import { FormAlert } from './components/modules/FormAlert';
-import { SastiDawai } from './components/modules/SastiDawai';
-import { AajKyaBanaoo } from './components/modules/AajKyaBanaoo';
-import { LastNightPadhai } from './components/modules/LastNightPadhai';
-import { MeriYojna } from './components/modules/MeriYojna';
-import { CimageBcaLogoMaker } from './components/modules/CimageBcaLogoMaker';
+// On-demand lazy modals, secondary views & modules for fast startup across mobile, iPad, laptop & TV
+const VyronAssistantModal = lazy(() =>
+  import('./components/VyronAssistantModal').then((m) => ({ default: m.VyronAssistantModal }))
+);
+const GlobalSearchModal = lazy(() =>
+  import('./components/GlobalSearchModal').then((m) => ({ default: m.GlobalSearchModal }))
+);
+const AuthModal = lazy(() =>
+  import('./components/AuthModal').then((m) => ({ default: m.AuthModal }))
+);
+const ExploreView = lazy(() =>
+  import('./components/views/ExploreView').then((m) => ({ default: m.ExploreView }))
+);
+const NotificationsView = lazy(() =>
+  import('./components/views/NotificationsView').then((m) => ({ default: m.NotificationsView }))
+);
+const ProfileView = lazy(() =>
+  import('./components/views/ProfileView').then((m) => ({ default: m.ProfileView }))
+);
+const AdminLogin = lazy(() =>
+  import('./components/admin/AdminLogin').then((m) => ({ default: m.AdminLogin }))
+);
 
-import { ArrowLeft, Sparkles, Wrench, ChevronRight } from 'lucide-react';
+// Modules (loaded only when user opens a workspace)
+const MoneyManager = lazy(() =>
+  import('./components/modules/MoneyManager').then((m) => ({ default: m.MoneyManager }))
+);
+const JugaadFix = lazy(() =>
+  import('./components/modules/JugaadFix').then((m) => ({ default: m.JugaadFix }))
+);
+const FormAlert = lazy(() =>
+  import('./components/modules/FormAlert').then((m) => ({ default: m.FormAlert }))
+);
+const SastiDawai = lazy(() =>
+  import('./components/modules/SastiDawai').then((m) => ({ default: m.SastiDawai }))
+);
+const AajKyaBanaoo = lazy(() =>
+  import('./components/modules/AajKyaBanaoo').then((m) => ({ default: m.AajKyaBanaoo }))
+);
+const LastNightPadhai = lazy(() =>
+  import('./components/modules/LastNightPadhai').then((m) => ({ default: m.LastNightPadhai }))
+);
+const MeriYojna = lazy(() =>
+  import('./components/modules/MeriYojna').then((m) => ({ default: m.MeriYojna }))
+);
+const CimageBcaLogoMaker = lazy(() =>
+  import('./components/modules/CimageBcaLogoMaker').then((m) => ({ default: m.CimageBcaLogoMaker }))
+);
+
+import { ArrowLeft, Wrench, ChevronRight } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { appleTabVariants, appleReducedTabVariants, appleCardHover, appleCardTap } from './lib/motionTokens';
 import { ScrollReveal } from './components/common/ScrollReveal';
 
 import { AmbientGlowBackground } from './components/AmbientGlowBackground';
-import { AdminLogin } from './components/admin/AdminLogin';
 import { hasAdminSession, verifyAdminSession, adminLogout, getAdminPhone } from './lib/adminAuth';
-import { isCustomAvatarUrl } from './lib/defaultAvatar';
+import {
+  DEFAULT_PROFILE_PHOTO,
+  broadcastAvatarUpdate,
+  getEffectiveAvatarUrl,
+  isCustomAvatarUrl,
+  resolveCanonicalAvatarUrl,
+  syncLocalAvatarCache,
+} from './lib/defaultAvatar';
 import { OfflineStatusBanner } from './components/common/OfflineStatusBanner';
 import { syncOfflineDataWithServer } from './lib/offlineStorage';
 
@@ -70,23 +110,30 @@ export default function App() {
   const [moduleQuery, setModuleQuery] = useState('');
   
   const [isVoiceOpen, setIsVoiceOpen] = useState(false);
+  const [hasOpenedVoice, setHasOpenedVoice] = useState(false);
   const [assistantInitialPrompt, setAssistantInitialPrompt] = useState<string | undefined>(undefined);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isLoggedIn, setIsLoggedIn] = useState<boolean>(false);
   const [isWelcomeAuthOpen, setIsWelcomeAuthOpen] = useState(false);
+
+  useEffect(() => {
+    if (isVoiceOpen && !hasOpenedVoice) {
+      setHasOpenedVoice(true);
+    }
+  }, [isVoiceOpen, hasOpenedVoice]);
 
   const isBarsHidden = false;
 
   // Permanent Header & Bottom Navigation: bars never hide on scroll up or down across any device
   const setIsBarsHidden = (_val?: boolean) => {};
 
-  // Check whether to show Welcome Auth Modal after splash screen
-  const handleSplashFinish = () => {
+  // Stable splash dismiss callback so startup re-renders never reset the opening animation
+  const handleSplashFinish = useCallback(() => {
     setShowSplash(false);
     try {
       sessionStorage.setItem('splashShown', 'true');
     } catch {}
-  };
+  }, []);
 
   // Listen to browser URL navigation and verify admin session
   useEffect(() => {
@@ -174,73 +221,50 @@ export default function App() {
     setActiveModule(null);
   };
 
-  // Listen to Firebase Auth state, real-time Cloud Profile changes & live sync events
+  // Listen to Firebase Auth state, unified Portfolio/Cloud sync (SSE + BroadcastChannel + Firestore) & avatar events
   useEffect(() => {
-    // Initial fetch of fresh profile / portfolio data from server
-    fetch(`/api/portfolio?_t=${Date.now()}`, { cache: 'no-store' })
-      .then(res => res.json())
-      .then(data => {
-        if (data?.portfolio) {
-          setProfile(prev => {
-            let changed = false;
-            const next = { ...prev };
-            if (data.portfolio.fullName && (!prev.name || prev.name !== data.portfolio.fullName)) {
-              next.name = data.portfolio.fullName;
-              changed = true;
-            }
-            // Protect custom avatar: never overwrite an admin-uploaded photo with default placeholder
-            if (data.portfolio.avatarUrl) {
-              const incomingIsCustom = isCustomAvatarUrl(data.portfolio.avatarUrl);
-              const prevIsCustom = isCustomAvatarUrl(prev.avatarUrl);
-              if (incomingIsCustom || !prevIsCustom) {
-                if (next.avatarUrl !== data.portfolio.avatarUrl) {
-                  next.avatarUrl = data.portfolio.avatarUrl;
-                  changed = true;
-                }
-              }
-            }
-            if (changed) {
-              saveProfile(next);
-              return next;
-            }
-            return prev;
-          });
+    const applyCanonicalPortfolio = (portfolioData: any) => {
+      if (!portfolioData || typeof portfolioData !== 'object') return;
+      const canonicalAvatar =
+        'avatarUrl' in portfolioData ? resolveCanonicalAvatarUrl(portfolioData.avatarUrl) : undefined;
+
+      setProfile((prev) => {
+        let changed = false;
+        let avatarChanged = false;
+        const next = { ...prev };
+
+        if (portfolioData.fullName && next.name !== portfolioData.fullName) {
+          next.name = portfolioData.fullName;
+          changed = true;
         }
+        if (canonicalAvatar !== undefined && next.avatarUrl !== canonicalAvatar) {
+          next.avatarUrl = canonicalAvatar;
+          changed = true;
+          avatarChanged = true;
+        }
+        if (portfolioData.shortBio && next.aboutMe !== portfolioData.shortBio) {
+          next.aboutMe = portfolioData.shortBio;
+          changed = true;
+        }
+
+        if (changed) {
+          saveProfile(next, avatarChanged ? { explicitAvatarChange: true } : undefined);
+          return next;
+        }
+        return prev;
+      });
+    };
+
+    // Initial unified fetch across localStorage, IndexedDB, Backend API, and Firestore using the newest timestamp
+    loadPortfolioAsync()
+      .then(({ data }) => {
+        if (data) applyCanonicalPortfolio(data);
       })
       .catch(() => {});
 
-    // Subscribe to cloud profile for everyone (visitors and owner) via Firestore onSnapshot
-    const unsubscribeCloud = subscribeToCloudProfile((cloudProfile) => {
-      if (cloudProfile) {
-        setProfile((prev) => {
-          let changed = false;
-          const next = { ...prev };
-          if (cloudProfile.name && cloudProfile.name !== prev.name) {
-            next.name = cloudProfile.name;
-            changed = true;
-          }
-          // Protect custom avatar from being overwritten by default
-          if (cloudProfile.avatarUrl) {
-            const incomingIsCustom = isCustomAvatarUrl(cloudProfile.avatarUrl);
-            const prevIsCustom = isCustomAvatarUrl(prev.avatarUrl);
-            if (incomingIsCustom || !prevIsCustom) {
-              if (next.avatarUrl !== cloudProfile.avatarUrl) {
-                next.avatarUrl = cloudProfile.avatarUrl;
-                changed = true;
-              }
-            }
-          }
-          if (cloudProfile.aboutMe && cloudProfile.aboutMe !== prev.aboutMe) {
-            next.aboutMe = cloudProfile.aboutMe;
-            changed = true;
-          }
-          if (changed) {
-            saveProfile(next);
-            return next;
-          }
-          return prev;
-        });
-      }
+    // Global live sync so Header, Footer, BottomNav, and Profile stay identical on every tab
+    const unsubscribePortfolio = subscribeToPortfolioUpdates((freshData) => {
+      applyCanonicalPortfolio(freshData);
     });
 
     const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
@@ -248,100 +272,121 @@ export default function App() {
       setIsLoggedIn(!!user);
     });
 
-    // Sub-second custom event listeners for instant photo and name updates across tabs and views
+    // Sub-second custom event listeners for instant photo and name updates (including explicit resets)
     const handlePhotoUpdate = (e: Event) => {
-      const customEvent = e as CustomEvent<{ avatarUrl?: string }>;
-      if (customEvent.detail?.avatarUrl) {
-        setProfile(prev => {
-          if (prev.avatarUrl === customEvent.detail.avatarUrl) return prev;
-          const updated = { ...prev, avatarUrl: customEvent.detail.avatarUrl! };
-          saveProfile(updated);
-          return updated;
-        });
-      }
+      const customEvent = e as CustomEvent<{ avatarUrl?: string; isReset?: boolean }>;
+      if (!customEvent.detail) return;
+      const incoming = customEvent.detail.isReset
+        ? DEFAULT_PROFILE_PHOTO
+        : resolveCanonicalAvatarUrl(customEvent.detail.avatarUrl);
+      if (!customEvent.detail.isReset && !customEvent.detail.avatarUrl) return;
+      setProfile((prev) => {
+        if (prev.avatarUrl === incoming) return prev;
+        const updated = { ...prev, avatarUrl: incoming };
+        saveProfile(updated, { explicitAvatarChange: true });
+        return updated;
+      });
     };
 
     const handleInfoUpdate = (e: Event) => {
-      const customEvent = e as CustomEvent<{ name?: string; avatarUrl?: string }>;
-      if (customEvent.detail) {
-        setProfile(prev => {
-          let changed = false;
-          const next = { ...prev };
-          if (customEvent.detail.name && next.name !== customEvent.detail.name) {
-            next.name = customEvent.detail.name;
+      const customEvent = e as CustomEvent<{ name?: string; avatarUrl?: string; isReset?: boolean }>;
+      if (!customEvent.detail) return;
+      setProfile((prev) => {
+        let changed = false;
+        let avatarChanged = false;
+        const next = { ...prev };
+        if (customEvent.detail.name && next.name !== customEvent.detail.name) {
+          next.name = customEvent.detail.name;
+          changed = true;
+        }
+        if (customEvent.detail.isReset || 'avatarUrl' in customEvent.detail) {
+          const incoming = customEvent.detail.isReset
+            ? DEFAULT_PROFILE_PHOTO
+            : resolveCanonicalAvatarUrl(customEvent.detail.avatarUrl);
+          if (next.avatarUrl !== incoming) {
+            next.avatarUrl = incoming;
             changed = true;
+            avatarChanged = true;
           }
-          if (customEvent.detail.avatarUrl && next.avatarUrl !== customEvent.detail.avatarUrl) {
-            next.avatarUrl = customEvent.detail.avatarUrl;
-            changed = true;
-          }
-          if (changed) {
-            saveProfile(next);
-            return next;
-          }
-          return prev;
-        });
-      }
+        }
+        if (changed) {
+          saveProfile(next, avatarChanged ? { explicitAvatarChange: true } : undefined);
+          return next;
+        }
+        return prev;
+      });
     };
 
     const handlePortfolioSynced = (e: Event) => {
       const customEvent = e as CustomEvent<any>;
       if (customEvent.detail) {
-        setProfile(prev => {
-          let changed = false;
-          const next = { ...prev };
-          if (customEvent.detail.fullName && next.name !== customEvent.detail.fullName) {
-            next.name = customEvent.detail.fullName;
-            changed = true;
-          }
-          if (customEvent.detail.avatarUrl && next.avatarUrl !== customEvent.detail.avatarUrl) {
-            next.avatarUrl = customEvent.detail.avatarUrl;
-            changed = true;
-          }
-          if (customEvent.detail.shortBio && next.aboutMe !== customEvent.detail.shortBio) {
-            next.aboutMe = customEvent.detail.shortBio;
-            changed = true;
-          }
-          if (changed) {
-            saveProfile(next);
-            return next;
-          }
-          return prev;
-        });
+        applyCanonicalPortfolio(customEvent.detail);
+      }
+    };
+
+    const handleStorageSync = (e: StorageEvent) => {
+      if (
+        e.key === 'vyron_admin_custom_avatar_permanent' ||
+        e.key === 'vyron_admin_custom_avatar' ||
+        e.key === 'bharatjugaad_custom_user_portfolio_v3' ||
+        e.key === 'bharatjugaad_user_profile_v1'
+      ) {
+        const latest =
+          (e.key === 'vyron_admin_custom_avatar_permanent' || e.key === 'vyron_admin_custom_avatar') &&
+          isCustomAvatarUrl(e.newValue)
+            ? e.newValue!.trim()
+            : getEffectiveAvatarUrl();
+        setProfile((prev) => (prev.avatarUrl === latest ? prev : { ...prev, avatarUrl: latest }));
       }
     };
 
     window.addEventListener('portfolio_photo_updated', handlePhotoUpdate);
     window.addEventListener('profile_info_updated', handleInfoUpdate);
     window.addEventListener('portfolio_synced_from_cloud', handlePortfolioSynced);
+    window.addEventListener('storage', handleStorageSync);
 
     return () => {
       unsubscribeAuth();
-      unsubscribeCloud();
+      unsubscribePortfolio();
       window.removeEventListener('portfolio_photo_updated', handlePhotoUpdate);
       window.removeEventListener('profile_info_updated', handleInfoUpdate);
       window.removeEventListener('portfolio_synced_from_cloud', handlePortfolioSynced);
+      window.removeEventListener('storage', handleStorageSync);
     };
   }, []);
 
   // Sync profile changes to localStorage & Cloud Firestore if logged in
   const handleUpdateProfile = (updated: Partial<UserProfile>) => {
+    const hasAvatarUpdate = Object.prototype.hasOwnProperty.call(updated, 'avatarUrl');
+    const normalizedAvatar = hasAvatarUpdate ? resolveCanonicalAvatarUrl(updated.avatarUrl) : undefined;
+
+    if (hasAvatarUpdate) {
+      syncLocalAvatarCache(normalizedAvatar, true);
+    }
     if (updated.theme) {
       try {
         localStorage.setItem('vyron_visitor_theme', updated.theme);
       } catch {}
     }
+
     setProfile((prev) => {
-      const next = { ...prev, ...updated };
-      saveProfile(next);
+      const next: UserProfile = {
+        ...prev,
+        ...updated,
+        ...(hasAvatarUpdate ? { avatarUrl: normalizedAvatar! } : {}),
+      };
+      saveProfile(next, hasAvatarUpdate ? { explicitAvatarChange: true } : undefined);
       if (currentUser) {
-        saveProfileToFirestore(currentUser.uid, next);
+        saveProfileToFirestore(currentUser.uid, hasAvatarUpdate ? next : { ...updated, name: next.name });
       }
-      if (updated.avatarUrl) {
-        window.dispatchEvent(new CustomEvent('portfolio_photo_updated', { detail: { avatarUrl: updated.avatarUrl } }));
-      }
-      if (updated.name) {
-        window.dispatchEvent(new CustomEvent('profile_info_updated', { detail: { name: updated.name, avatarUrl: updated.avatarUrl || next.avatarUrl } }));
+      if (hasAvatarUpdate) {
+        broadcastAvatarUpdate(normalizedAvatar!, updated.name || next.name);
+      } else if (updated.name) {
+        window.dispatchEvent(
+          new CustomEvent('profile_info_updated', {
+            detail: { name: updated.name },
+          })
+        );
       }
       return next;
     });
@@ -438,41 +483,51 @@ export default function App() {
     setActiveTab('home');
   };
 
-  // Scroll to top on startup and navigation change
+  // Scroll to top cleanly on startup and navigation change (compatible with iOS Safari & Smart TV browsers)
   useEffect(() => {
-    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-    const mainEl = document.querySelector('main');
-    if (mainEl) mainEl.scrollTop = 0;
+    try {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    } catch {
+      window.scrollTo(0, 0);
+    }
   }, [activeTab, activeModule]);
+
+  const sectionFallback = (
+    <div className="w-full min-h-[40dvh] flex items-center justify-center py-12" role="status" aria-label="Loading">
+      <div className="w-8 h-8 rounded-full border-2 border-slate-300 dark:border-slate-700 border-t-sky-500 animate-spin" />
+    </div>
+  );
 
   // Private Admin Route Gate: If visiting /admin without active authenticated session, show AdminLogin
   if (currentPath === '/admin' && !isAdminLoggedIn) {
     return (
-      <AdminLogin
-        onLoginSuccess={(phone) => {
-          setIsAdminLoggedIn(true);
-          setAdminPhone(phone);
-          setActiveTab('explore');
-          setExploreCategory('App Code');
-          setActiveModule(null);
-          handleUpdateProfile({ theme: 'dark' });
-          window.history.replaceState({}, '', '/');
-          setCurrentPath('/');
-        }}
-        onBackToPublic={() => {
-          window.history.pushState({}, '', '/');
-          setCurrentPath('/');
-          setActiveTab('home');
-          setActiveModule(null);
-        }}
-      />
+      <Suspense fallback={<div className="min-h-[100dvh] bg-slate-950 flex items-center justify-center"><div className="w-8 h-8 rounded-full border-2 border-slate-700 border-t-amber-400 animate-spin" /></div>}>
+        <AdminLogin
+          onLoginSuccess={(phone) => {
+            setIsAdminLoggedIn(true);
+            setAdminPhone(phone);
+            setActiveTab('explore');
+            setExploreCategory('App Code');
+            setActiveModule(null);
+            handleUpdateProfile({ theme: 'dark' });
+            window.history.replaceState({}, '', '/');
+            setCurrentPath('/');
+          }}
+          onBackToPublic={() => {
+            window.history.pushState({}, '', '/');
+            setCurrentPath('/');
+            setActiveTab('home');
+            setActiveModule(null);
+          }}
+        />
+      </Suspense>
     );
   }
 
   const isCurrentAdmin = isAdminLoggedIn || (typeof window !== 'undefined' && hasAdminSession());
 
   return (
-    <div className="min-h-screen flex flex-col bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-['Poppins',sans-serif] selection:bg-[#FF9933]/30 selection:text-[#000080] relative overflow-x-hidden">
+    <div className="min-h-[100dvh] flex flex-col bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-['Poppins',sans-serif] selection:bg-[#FF9933]/30 selection:text-[#000080] relative overflow-x-clip">
       {/* Premium Ambient Glow Background for Dark Mode on Mobile and Desktop */}
       {profile.theme === 'dark' && (
         <AmbientGlowBackground isDark={true} />
@@ -568,12 +623,13 @@ export default function App() {
           onInteractionEnd={() => {}}
         />
 
-        {/* Main Content Area */}
-        <main className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden scroll-smooth w-full px-3.5 sm:px-6 lg:px-10 pt-[calc(3.75rem+env(safe-area-inset-top,0px))] sm:pt-20 pb-24 sm:pb-28">
+        {/* Main Content Area — single native scroll container with balanced ultra-wide/TV centering */}
+        <main className="flex-1 min-w-0 overflow-x-clip w-full pl-[max(0.875rem,env(safe-area-inset-left,0px))] pr-[max(0.875rem,env(safe-area-inset-right,0px))] sm:px-6 lg:px-10 pt-[calc(4rem+env(safe-area-inset-top,0px))] sm:pt-20 pb-24 sm:pb-28">
+        <div className="w-full max-w-[1600px] 2xl:max-w-[1680px] mx-auto min-w-0">
 
         {/* Module View Header Breadcrumb if active module */}
         {activeModule && (
-          <div className="mb-4 flex items-center justify-between bg-gradient-to-br from-white/90 via-amber-50/40 to-slate-50/80 dark:from-slate-900/90 dark:via-slate-900/60 dark:to-[#000080]/20 backdrop-blur-xl border-2 border-amber-400/50 dark:border-amber-400/30 shadow-md px-4 py-2.5 rounded-2xl">
+          <div className="mb-4 flex items-center justify-between bg-gradient-to-br from-white/90 via-amber-50/40 to-slate-50/80 dark:from-slate-900/90 dark:via-slate-900/60 dark:to-[#000080]/20 sm:backdrop-blur-xl border-2 border-amber-400/50 dark:border-amber-400/30 shadow-md px-4 py-2.5 rounded-2xl">
             <button
               onClick={handleBackToHome}
               className="flex items-center gap-1.5 text-xs font-bold text-[#000080] dark:text-amber-400 hover:underline cursor-pointer"
@@ -590,6 +646,7 @@ export default function App() {
         )}
 
         {/* Tab / Module Router with Apple Motion Language */}
+        <Suspense fallback={sectionFallback}>
         <AnimatePresence mode="wait">
           {activeModule ? (
             <motion.div
@@ -722,7 +779,7 @@ export default function App() {
                           whileHover={profile.reducedMotion ? undefined : appleCardHover}
                           whileTap={profile.reducedMotion ? undefined : appleCardTap}
                           onClick={() => handleSelectModule(m.id)}
-                          className={`p-5 rounded-3xl bg-gradient-to-br from-white/90 via-amber-50/40 to-slate-50/80 dark:from-slate-900/90 dark:via-slate-900/60 dark:to-[#000080]/20 backdrop-blur-xl border-2 border-amber-400/50 dark:border-amber-400/30 text-left transition-colors space-y-2.5 shadow-md relative overflow-hidden cursor-pointer group hover:shadow-lg`}
+                          className={`p-5 rounded-3xl bg-gradient-to-br from-white/90 via-amber-50/40 to-slate-50/80 dark:from-slate-900/90 dark:via-slate-900/60 dark:to-[#000080]/20 sm:backdrop-blur-xl border-2 border-amber-400/50 dark:border-amber-400/30 text-left transition-colors space-y-2.5 shadow-md relative overflow-hidden cursor-pointer group hover:shadow-lg`}
                         >
                           {(m as any).highlight && (
                             <span className="absolute top-3.5 right-3.5 text-[10px] font-black uppercase tracking-wider bg-sky-500 text-white px-2 py-0.5 rounded-full shadow-xs">
@@ -784,39 +841,65 @@ export default function App() {
             </motion.div>
           )}
         </AnimatePresence>
+        </Suspense>
+        </div>
       </main>
       </div>
 
-      {/* Vyron AI Voice & Text Modal */}
-      <VyronAssistantModal
-        isOpen={isVoiceOpen}
-        onClose={() => {
-          setIsVoiceOpen(false);
-          setAssistantInitialPrompt(undefined);
-        }}
-        language={profile.language}
-        profile={profile}
-        notifications={notifications}
-        initialPrompt={assistantInitialPrompt}
-      />
+      {/* Vyron AI Voice & Text Modal (lazy-loaded on first open, kept mounted afterward to retain chat state) */}
+      {(hasOpenedVoice || isVoiceOpen) && (
+        <Suspense
+          fallback={
+            isVoiceOpen ? (
+              <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 backdrop-blur-md">
+                <div className="px-5 py-3 rounded-2xl bg-white/90 dark:bg-slate-900/90 border border-white/30 dark:border-white/10 shadow-2xl flex items-center gap-3 text-sm font-semibold text-slate-900 dark:text-white">
+                  <span className="w-4 h-4 rounded-full border-2 border-sky-400 border-t-pink-500 animate-spin" />
+                  <span>{isHi ? 'Vyron AI खुल रहा है...' : 'Opening Vyron AI...'}</span>
+                </div>
+              </div>
+            ) : null
+          }
+        >
+          <VyronAssistantModal
+            isOpen={isVoiceOpen}
+            onClose={() => {
+              setIsVoiceOpen(false);
+              setAssistantInitialPrompt(undefined);
+            }}
+            language={profile.language}
+            profile={profile}
+            notifications={notifications}
+            initialPrompt={assistantInitialPrompt}
+            isAdmin={isCurrentAdmin}
+          />
+        </Suspense>
+      )}
 
       {/* Global Search Modal */}
-      <GlobalSearchModal
-        isOpen={isSearchOpen}
-        onClose={() => setIsSearchOpen(false)}
-        profile={profile}
-        onSelectModule={handleSelectModule}
-      />
+      {isSearchOpen && (
+        <Suspense fallback={null}>
+          <GlobalSearchModal
+            isOpen={isSearchOpen}
+            onClose={() => setIsSearchOpen(false)}
+            profile={profile}
+            onSelectModule={handleSelectModule}
+          />
+        </Suspense>
+      )}
 
       {/* Main Authentication Modal */}
-      <AuthModal
-        isOpen={isWelcomeAuthOpen && !isLoggedIn}
-        onClose={() => setIsWelcomeAuthOpen(false)}
-        onLoginSuccess={() => {
-          setIsLoggedIn(true);
-          setIsWelcomeAuthOpen(false);
-        }}
-      />
+      {isWelcomeAuthOpen && !isLoggedIn && (
+        <Suspense fallback={null}>
+          <AuthModal
+            isOpen={true}
+            onClose={() => setIsWelcomeAuthOpen(false)}
+            onLoginSuccess={() => {
+              setIsLoggedIn(true);
+              setIsWelcomeAuthOpen(false);
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Persistent Offline Connectivity & Data Cache Banner */}
       <OfflineStatusBanner language={profile.language} />
